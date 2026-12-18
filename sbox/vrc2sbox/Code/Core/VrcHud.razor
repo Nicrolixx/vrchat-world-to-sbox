@@ -1,0 +1,28 @@
+@using Sandbox;
+@using Sandbox.UI;
+@inherits PanelComponent
+@namespace VRC2Sbox
+
+<root>
+	@if ( VrcHudState.ShowCrosshair )
+	{
+		<div class="crosshair"></div>
+	}
+	@if ( !string.IsNullOrEmpty( VrcHudState.Prompt ) )
+	{
+		<div class="prompt">
+			<div class="key">E</div>
+			<div class="text">@VrcHudState.Prompt</div>
+		</div>
+	}
+	@if ( !string.IsNullOrEmpty( VrcHudState.Hint ) )
+	{
+		<div class="hint">@VrcHudState.Hint</div>
+	}
+</root>
+
+@code
+{
+	// Minimal HUD: VRChat interaction text (InteractText / InteractionText) and crosshair.
+	protected override int BuildHash() => System.HashCode.Combine( VrcHudState.Prompt, VrcHudState.Hint, VrcHudState.ShowCrosshair );
+}

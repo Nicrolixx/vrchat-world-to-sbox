@@ -1,0 +1,273 @@
+# vrchat-world-to-sbox (VRC2Sbox)
+
+**Convert VRChat worlds — geometry, materials, components and Udon scripts — into playable, multiplayer [s&box](https://sbox.game) scenes.**
+
+VRC2Sbox has two halves:
+
+1. **A Unity editor package** that you drop into a VRChat world project (SDK3 Worlds). It exports the open scene — meshes, materials, textures, sounds, lights, colliders, VRChat components and every Udon program — into an s&box project.
+2. **An s&box project/library** that re-implements the parts of the Unity API and the VRChat SDK that worlds rely on (`Transform`, `Physics`, `VRCPlayerApi`, `Networking`, `SendCustomEvent`, synced variables, ownership…), plus a **Udon virtual machine** and a **world loader**. Your scripts run in s&box with little or no change.
+
+> **Status: experimental, not yet validated in the real engines.** Every C# file compiles with 0 errors, but against hand-written stubs of the Unity, VRChat and s&box APIs (written from memory), not the real assemblies. The Unity math library and the Udon VM have been unit-tested. Expect a round of small API fixes the first time you open it in Unity and s&box. See [Verification status](#verification-status).
+
+---
+
+## Table of contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Exporter options](#exporter-options)
+- [Controls in s&box](#controls-in-sbox)
+- [Script support](#script-support)
+- [Networking](#networking)
+- [What is and isn't converted](#what-is-and-isnt-converted)
+- [Repository layout](#repository-layout)
+- [Verification status](#verification-status)
+- [Troubleshooting](#troubleshooting)
+- [Contributing](#contributing)
+- [Legal](#legal)
+- [License](#license)
+
+---
+
+## Features
+
+- **One-click export** from Unity: `Tools › VRC2Sbox › Export World`.
+- **Geometry**: meshes as OBJ + `.vmdl` (ModelDoc), deduplicated, sub-meshes mapped to material slots, skinned meshes baked in their current pose, terrains baked to meshes, LOD0 only (optional).
+- **Materials**: Standard, Standard (Specular), Autodesk Interactive, Unlit, Legacy, Mobile, VRChat Mobile, Poiyomi, lilToon, UTS and Silent's shaders mapped to s&box `complex.shader` `.vmat` files. Colour, normal map, roughness (generated from smoothness), metalness, emission, cutout and transparency are kept.
+- **Components**: Box/Sphere/Capsule/Mesh colliders, Rigidbody, Directional/Point/Spot lights, AudioSource, VRC Pickup, VRC ObjectSync, VRC Station, scene descriptor (spawns, respawn height), ambient light, fog and skybox.
+- **Scripts, two paths**:
+  - **UdonSharp with source** → transpiled C# compiled by s&box against the Unity/VRChat shim.
+  - **Anything else** (Udon Graph, Udon Assembly, CyanTrigger, UdonSharp whose source is lost) → the compiled Udon program (bytecode + heap) runs in the bundled **Udon VM**, with about 2,700 externs implemented.
+- **Multiplayer**: network events, Manual/Continuous synced variables, ownership, late-joiner state, object sync, pickups, stations and teleports.
+- **Player**: an s&box `PlayerController` spawns at the world's spawn points, with an interact prompt, pickups and respawn below the respawn height.
+- **Export report** listing everything that couldn't be converted, per object.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Unity["Unity 2022.3 + VRChat SDK"]
+        S[World scene] --> E[VRC2Sbox exporter]
+    end
+    E -->|world.json| A[(s&box Assets/vrcworld/&lt;world&gt;)]
+    E -->|.obj .vmdl .vmat textures sounds| A
+    E -->|.udonprog.json| A
+    E -->|transpiled UdonSharp .cs| C[(s&box Code/VrcConverted/&lt;world&gt;)]
+    subgraph Sbox["s&box"]
+        L[VrcWorldLoader] --> H[VrcUdonHost]
+        H --> VM[Udon VM]
+        H --> US[UdonSharp classes]
+        VM --> SH[UnityEngine + VRChat SDK shim]
+        US --> SH
+        SH --> N[VrcNetworkHub RPC router]
+    end
+    A --> L
+    C --> US
+```
+
+### Coordinate spaces
+
+Unity is Y-up, left-handed, in metres. s&box is Z-up (X forward, Y left), right-handed, in inches (1 m = 39.3701 units).
+
+| Quantity | Unity → s&box |
+|---|---|
+| Position | `(u.z, -u.x, u.y) × 39.3701` |
+| Direction / normal | `(u.z, -u.x, u.y)` |
+| Rotation (quaternion) | `(-u.z, u.x, -u.y, u.w)` |
+| Scale | `(u.z, u.x, u.y)` |
+| Triangles / UVs | winding reversed, `v' = 1 − v` |
+
+**Scripts always keep working in Unity space** (metres, Y-up). The conversion only happens at the shim boundary (`Transform`, `Rigidbody`, `Physics`, player positions…), so a script that does `transform.position += Vector3.up` behaves exactly as it did in VRChat.
+
+The full cross-component contract (file formats, value encoding, event table, Udon bytecode format) is in **[docs/SPEC.md](docs/SPEC.md)**.
+
+## Requirements
+
+| Side | Requirement |
+|---|---|
+| Unity | Unity **2022.3** (the VRChat version) with the **VRChat SDK3 Worlds** package (`com.vrchat.worlds`, UdonSharp is included from 3.4). Without the SDK, only geometry, materials, lights and audio are exported. |
+| s&box | A current s&box editor install. |
+
+You need the **Unity project** of the world. VRC2Sbox works on scenes, not on uploaded `.vrcw` bundles. If you lost the project of a world **you made**, see [Recovering a lost project](#recovering-a-lost-project).
+
+## Quick start
+
+### 1. Install the Unity package
+
+Either:
+- copy `unity/Packages/com.negrolix.vrc2sbox` into your world project's `Packages/` folder, **or**
+- `Window › Package Manager › + › Add package from disk…` and pick `unity/Packages/com.negrolix.vrc2sbox/package.json`.
+
+### 2. Export the world
+
+1. Open the world scene.
+2. `Tools › VRC2Sbox › Export World`.
+3. Set the **s&box project folder** to this repo's `sbox/vrc2sbox` folder (or any s&box project that contains the `Code/` folder from `sbox/vrc2sbox`).
+4. Adjust the options and click **Export world**.
+
+The exporter writes:
+
+```
+Assets/vrcworld/<world>/world.json              hierarchy, transforms, components
+Assets/vrcworld/<world>/models/*.obj + *.vmdl   meshes (already in s&box space)
+Assets/vrcworld/<world>/materials/*.vmat        materials
+Assets/vrcworld/<world>/textures/               textures (copied, or re-encoded to PNG; *_gen = generated)
+Assets/vrcworld/<world>/sounds/                 wav / mp3 / ogg
+Assets/vrcworld/<world>/udon/*.udonprog.json    compiled Udon programs (run by the VM)
+Assets/vrcworld/<world>/export_report.txt       everything that wasn't converted
+Code/VrcConverted/<world>/*.cs                  transpiled UdonSharp + generated partials (*.vrc2sbox.g.cs)
+```
+
+### 3. Play it in s&box
+
+1. Open `sbox/vrc2sbox/vrc2sbox.sbproj` in s&box.
+2. Open `scenes/vrcworld.scene`. It contains a `VrcWorldBootstrapper` that loads the first world found under `Assets/vrcworld/`. To pick a specific world, set its `WorldJson` property (e.g. `vrcworld/myworld/world.json`).
+3. Press **Play**.
+
+To use it in your own scene, add a GameObject with a `VrcWorldBootstrapper` component. It adds the camera, `VrcWorldLoader` and `VrcNetworkBootstrap` for you.
+
+## Exporter options
+
+| Option | Effect |
+|---|---|
+| Include inactive objects | Export disabled objects too (they are often enabled by scripts). |
+| Baked lights | Also export lights that were *Baked*-only in Unity, as real-time lights. |
+| LOD0 only | Skip renderers of LOD levels above 0. |
+| Terrain to mesh | Convert Unity terrains to a mesh + collider (first texture layer only). |
+| Transpile UdonSharp | Convert UdonSharp source to C#. If off, or if the source is missing, the Udon VM runs the compiled program instead. |
+| Max texture size | Downscale larger textures. |
+| Flip normal map green channel | Tick if bumps look inverted. |
+| Compensate OBJ axis | Tick if models appear **lying on their side** in s&box (adds `import_rotation` to the `.vmdl`). |
+| Clean output folder | Delete `Assets/vrcworld/<world>/` and `Code/VrcConverted/<world>/` before exporting. |
+
+## Controls in s&box
+
+| Input (s&box action) | Default | Effect |
+|---|---|---|
+| `use` | E | Interact (`Interact()`), pick up or drop a pickup |
+| `attack1` | Left mouse | Use the held pickup (`OnPickupUseDown/Up`) |
+| `drop` | — | Drop the held pickup |
+| Movement | WASD / Space / Shift | s&box `PlayerController` |
+
+The interaction text (`InteractionText` / `interactText`) appears on the HUD when you look at an interactable within its proximity.
+
+## Script support
+
+### UdonSharp (source available)
+
+The transpiler keeps your code almost untouched:
+- the whole file is wrapped in `namespace VrcConverted.<world> { … }` and the `using` directives are moved inside it, so `Vector3`, `GameObject`… resolve to the shim instead of s&box's own types;
+- each `UdonSharpBehaviour` class becomes `partial`;
+- a generated partial (`*.vrc2sbox.g.cs`) adds the event table, field access and sync serialization, built from Unity reflection on the compiled class;
+- `COMPILER_UDONSHARP`, `UDONSHARP`, `UDON` and `VRC_SDK_VRCSDK3` are defined, so `#if` blocks behave as in VRChat.
+
+`UdonSharpBehaviour` in s&box is a **plain class hosted by a `VrcUdonHost` component**, not an s&box `Component`. That's intentional: names like `transform`, `GetComponent<T>()` and `Destroy()` keep their Unity meaning without clashing with s&box's.
+
+### Udon VM (no source)
+
+Udon Graph, Udon Assembly and source-less UdonSharp programs are exported as `*.udonprog.json` (bytecode, heap, symbol table, entry points, sync metadata) and interpreted by `VRC2Sbox.Udon.UdonVm`:
+- full instruction set (`PUSH`, `POP`, `JUMP`, `JUMP_IF_FALSE`, `JUMP_INDIRECT`, `COPY`, `EXTERN`, `ANNOTATION`);
+- bytecode pre-decoded, each extern resolved once and cached;
+- **~2,700 extern signatures** implemented: all primitive operators and conversions, `System.Convert`, strings, arrays of 60 element types, `Math`, `DateTime`, most of `UnityEngine` (vectors, quaternions, `Mathf`, `Transform`, `GameObject`, physics, audio, renderers…) and the VRChat SDK;
+- unknown externs log **one** warning and return a default value, and the program keeps running;
+- a safety limit of 10 million instructions per event.
+
+Both paths go through the same `IVrcProgram` interface, so they can call each other (`SendCustomEvent`, `GetProgramVariable`, `GetComponent<UdonBehaviour>()`…).
+
+### Supported events
+
+`Start`, `Update`, `LateUpdate`, `FixedUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, `Interact`, `OnPickup`, `OnDrop`, `OnPickupUseDown/Up`, `OnPlayerJoined/Left`, `OnPlayerTriggerEnter/Exit/Stay`, `OnPlayerCollisionEnter/Exit`, `OnTriggerEnter/Exit/Stay`, `OnCollisionEnter/Exit`, `OnDeserialization`, `OnPreSerialization`, `OnPostSerialization`, `OnOwnershipTransferred`, `OnPlayerRespawn`, `OnStationEntered/Exited`, plus custom events, delayed events (`SendCustomEventDelayedSeconds/Frames`) and network events.
+
+## Networking
+
+- The loader runs on **every peer** and builds the same hierarchy, so world objects are **not** network-spawned.
+- A single `VrcNetworkHub` component (a networked scene object) routes everything through broadcast RPCs, addressed by the object's export id and the component's rank on that object: network events, synced variables (`VrcSyncCodec` payloads), `VRCObjectSync` transforms (10 Hz, unreliable), pickups, stations, teleports, ownership, the player list and server time.
+- **Ownership** is per GameObject, as in VRChat. A replicated table maps object → player, and the master (the host) owns everything by default.
+- **Players**: the host assigns stable `playerId`s and broadcasts the list. Late joiners request the current state once their world has loaded.
+- **Offline** (no lobby after 1.5 s), everything runs locally with a single local player, id 1.
+- `Start` waits until the world has finished loading and the local player is known, then `OnPlayerJoined` is replayed for every present player, as in VRChat.
+
+## What is and isn't converted
+
+| Converted | Partially | Not converted (logged in the report) |
+|---|---|---|
+| Hierarchy, transforms, active state | Shaders: only colour, normal, roughness, metalness, emission, cutout, transparency | Animator / Animation |
+| Meshes, sub-meshes, skinned meshes (baked pose) | Terrain: first texture layer only | Particle systems |
+| Colliders, Rigidbody | Fog: exponential approximated as linear | UI (Canvas, uGUI, TextMeshPro: stub objects only, no rendering) |
+| Lights (real-time) | Skybox: best effort | Mirrors, video players, portals, avatar pedestals |
+| Audio sources | Material changes from scripts: main colour only | Lightmaps, light/reflection probes, post-processing |
+| Udon / UdonSharp scripts | | `VRC.SDK3.Data` (`DataList`, `DataDictionary`) |
+| Pickups, ObjectSync, stations, spawns | | Custom shader effects |
+
+Avatars (`.vrca`) are out of scope: this project converts **worlds**.
+
+## Repository layout
+
+```
+docs/SPEC.md                                   cross-component contract (formats, axes, events, bytecode)
+unity/Packages/com.negrolix.vrc2sbox/          Unity editor package
+  Editor/Core/        SboxSpace (axis conversion), JSON writer, settings, export context and report
+  Editor/Export/      scene, components, value encoder, meshes, materials, textures, audio
+  Editor/Udon/        UdonBridge (all VRChat SDK access), Udon program exporter, UdonSharp transpiler
+  Editor/UI/          editor window and export driver
+sbox/vrc2sbox/                                 s&box project
+  vrc2sbox.sbproj
+  Assets/scenes/vrcworld.scene                 startup scene (VrcWorldBootstrapper)
+  Code/Unity/         UnityEngine shim (math, objects, Transform, physics, rendering, audio, input, UI/TMPro stubs)
+  Code/VRC/           VRChat SDK shim (VRC.SDKBase, VRC.Udon, VRC.SDK3.Components, UdonSharp)
+  Code/Core/          VrcUdonHost, network hub & bootstrap, player, interactor, HUD, pickups, stations, sync codec
+  Code/Udon/          Udon VM, program parser, value decoder, extern tables
+  Code/Loader/        VrcWorldLoader, VrcWorldBootstrapper
+```
+
+## Verification status
+
+| Check | Result |
+|---|---|
+| Unity package compiles (C# 9) against Unity/UnityEditor stubs, with and without the VRChat SDK define | ✅ 0 errors |
+| UdonSharp transpiler run on real-world-style scripts (usings under `#if`, `using static`, aliases, file-scoped namespaces, nested interpolated strings) | ✅ output compiles against the shim |
+| Whole s&box project compiles (.NET 8, C# 12+) against s&box stubs | ✅ 0 errors, 0 warnings |
+| Unity math (Euler/ZXY, LookRotation, Slerp, Matrix4x4…), axis conversions, sync codec | ✅ unit tests pass |
+| Udon VM console tests (loops, JUMP_INDIRECT calls, COPY, structs, arrays, overflow, Convert rounding, unknown externs) | ✅ pass |
+| Running in the real Unity editor with the VRChat SDK | ⏳ not done yet |
+| Running in the real s&box engine | ⏳ not done yet |
+
+APIs whose exact names couldn't be confirmed are isolated so they're easy to fix:
+- **s&box**: `sbox/vrc2sbox/Code/Core/SboxApi.cs` and `Code/Loader/LoaderSbox.cs`. Search for `// s&box API: verify`.
+- **VRChat SDK**: `unity/.../Editor/Udon/UdonBridge.cs`. Everything goes through guarded reflection with fallbacks, so a wrong member name means a report entry, not a compile error.
+- **Source 2 formats**: `.vmdl` writing in `MeshExporter.cs`, `.vmat` writing in `MaterialExporter.cs`.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Models lie on their side in s&box | Re-export with **Compensate OBJ axis** ticked. |
+| Bumps look inverted | Re-export with **Flip normal map green channel**. |
+| s&box compile error in `SboxApi.cs` / `LoaderSbox.cs` | The member was renamed in your s&box version. Fix the one-line wrapper; the rest of the code calls only these. |
+| `AmbientLight` / `GradientFog` type not found | Delete that block in `LoaderSbox.ApplySceneSettings`. |
+| A script does nothing | Check `export_report.txt` and the s&box console for `unsupported extern` or `unsupported component` warnings. |
+| Transpiled script doesn't compile | It uses a Unity/VRChat API that isn't in the shim yet. Add it to `Code/Unity` or `Code/VRC`, or untick **Transpile UdonSharp** to run it through the VM. |
+| World too dark | Lightmaps aren't converted: add an s&box environment light or tick **Baked lights**. |
+
+### Recovering a lost project
+
+If you lost the Unity project of a world **you created**, you can rebuild a usable project from your own uploaded bundle with an asset-extraction tool such as AssetRipper, then open it in Unity 2022.3 with the VRChat SDK and export as usual. UdonSharp source can't be recovered this way, but the compiled Udon programs can, and the VM runs them.
+
+## Contributing
+
+Issues and pull requests are welcome, especially:
+- fixes from people testing in the real s&box and Unity editors (API names, `.vmdl`/`.vmat` keys);
+- more externs (unknown externs are logged with their exact signature, so they're easy to add in `Code/Udon/UdonExterns.*.cs`);
+- shim coverage for Animator, UI/TextMeshPro rendering and `VRC.SDK3.Data`.
+
+Read [docs/SPEC.md](docs/SPEC.md) before changing anything that crosses the Unity ↔ s&box boundary: both sides must stay in sync.
+
+## Legal
+
+Only convert worlds **you made** or have the rights to. Extracting and converting other creators' content from VRChat is against VRChat's Terms of Service and their creators' rights. VRC2Sbox is an independent project, not affiliated with or endorsed by VRChat Inc., Facepunch Studios or Unity Technologies. All trademarks belong to their owners.
+
+## License
+
+[MIT](LICENSE) © 2026 Nicrolixx

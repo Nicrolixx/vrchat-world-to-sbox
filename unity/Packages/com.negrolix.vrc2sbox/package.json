@@ -1,0 +1,19 @@
+{
+  "name": "com.negrolix.vrc2sbox",
+  "version": "1.0.0",
+  "displayName": "VRC2Sbox - VRChat World Exporter for s&box",
+  "description": "Exports a VRChat world (SDK3 + Udon/UdonSharp) to an s&box project: geometry, materials, textures, sounds, components, Udon programs (VM) and transpiled UdonSharp scripts. Requires the vrc2sbox runtime library on the s&box side.",
+  "unity": "2022.3",
+  "author": {
+    "name": "Negrolix"
+  },
+  "keywords": [
+    "vrchat",
+    "udon",
+    "udonsharp",
+    "sbox",
+    "s&box",
+    "export"
+  ],
+  "dependencies": {}
+}

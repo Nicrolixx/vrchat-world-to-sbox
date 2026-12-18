@@ -1,0 +1,29 @@
+# s&box
+sbox/**/.sbox/
+sbox/**/obj/
+sbox/**/bin/
+sbox/**/*.csproj
+sbox/**/*.sln
+sbox/**/Code/VrcConverted/
+sbox/**/Assets/vrcworld/
+*.vmdl_c
+*.vmat_c
+*.vtex_c
+*.vsnd_c
+
+# Unity
+unity/**/*.meta.tmp
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+
+# IDE / OS
+.vs/
+.idea/
+.vscode/
+*.user
+.DS_Store
+Thumbs.db

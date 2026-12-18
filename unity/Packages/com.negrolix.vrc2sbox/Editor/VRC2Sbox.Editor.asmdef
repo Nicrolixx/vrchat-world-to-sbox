@@ -1,0 +1,40 @@
+{
+    "name": "VRC2Sbox.Editor",
+    "rootNamespace": "VRC2Sbox.Exporter",
+    "references": [
+        "VRC.Udon",
+        "VRC.Udon.Common",
+        "VRC.Udon.Editor",
+        "VRC.SDKBase",
+        "VRC.SDK3",
+        "UdonSharp.Runtime",
+        "UdonSharp.Editor"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.vrchat.worlds",
+            "expression": "0.0.0",
+            "define": "VRC2SBOX_UDON"
+        },
+        {
+            "name": "com.vrchat.worlds",
+            "expression": "3.4.0",
+            "define": "VRC2SBOX_UDONSHARP"
+        },
+        {
+            "name": "com.vrchat.udonsharp",
+            "expression": "0.0.0",
+            "define": "VRC2SBOX_UDONSHARP"
+        }
+    ],
+    "noEngineReferences": false
+}
