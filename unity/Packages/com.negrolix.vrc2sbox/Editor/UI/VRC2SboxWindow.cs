@@ -89,6 +89,9 @@ namespace VRC2Sbox.Exporter
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Textures / models", EditorStyles.boldLabel);
             settings.maxTextureSize = EditorGUILayout.IntPopup("Max texture size", settings.maxTextureSize, TextureSizeLabels, TextureSizes);
+            settings.useVrc2SboxShaders = EditorGUILayout.Toggle(new GUIContent("Use VRC2Sbox shaders (Light Volumes, AudioLink, Poiyomi)",
+                "Materials use the shaders shipped in the vrc2sbox library (shaders/vrc2sbox/): PBR with VRC Light Volumes, and Poiyomi toon shading with matcap, rim, emission and AudioLink. " +
+                "Off: every material falls back to s&box's complex.shader (Poiyomi approximated as plain PBR)."), settings.useVrc2SboxShaders);
             settings.flipNormalGreen = EditorGUILayout.Toggle(new GUIContent("Flip normal map green channel", "Unity = OpenGL (Y+). Enable if bumps look inverted in s&box."), settings.flipNormalGreen);
             settings.compensateObjAxis = EditorGUILayout.Toggle(new GUIContent("Compensate OBJ axis", "Enable if models appear lying on their side in s&box: adds import_rotation to the .vmdl files."), settings.compensateObjAxis);
             using (new EditorGUI.DisabledScope(!settings.compensateObjAxis))

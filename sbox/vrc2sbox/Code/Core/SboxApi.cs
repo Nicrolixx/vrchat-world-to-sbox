@@ -307,5 +307,13 @@ namespace VRC2Sbox
 		{
 			if ( s_once.Add( key ) ) Log.Info( "[VRC2Sbox] " + message );
 		}
+
+		// ---------------- Render attributes ----------------
+		// s&box API: verify — RenderAttributes.Set( string, GpuBuffer ) exists for structured buffers
+		public static void SetRenderAttributeBuffer( Sandbox.RenderAttributes ra, string name, object buffer )
+		{
+			if ( buffer is Sandbox.GpuBuffer gb ) ra.Set( name, gb );
+			else WarnOnce( "ra:" + name, $"shader global '{name}': unsupported value type {buffer?.GetType().Name}" );
+		}
 	}
 }

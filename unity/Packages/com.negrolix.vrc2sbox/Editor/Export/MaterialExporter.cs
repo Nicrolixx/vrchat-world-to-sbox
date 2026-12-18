@@ -5,17 +5,24 @@ using System.Text;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using VRC2Sbox.Exporter.Poiyomi;
 
 namespace VRC2Sbox.Exporter
 {
     /// <summary>
-    /// Converts Unity materials to s&amp;box .vmat files (shaders/complex.shader).
+    /// Converts Unity materials to s&amp;box .vmat files.
     /// Mapping per shader family: Standard, Standard (Specular setup), Autodesk Interactive, Unlit,
-    /// Legacy, Mobile, VRChat/Mobile, Poiyomi, lilToon, UTS, Silent, URP, plus a generic fallback mapping.
+    /// Legacy, Mobile, VRChat/Mobile, Poiyomi, lilToon, UTS, Silent, URP, REDSIM Light Volume PBR, plus a generic
+    /// fallback mapping. Target shader: shaders/vrc2sbox/vrc2sbox_lit.shader (same parameters as complex.shader, plus
+    /// Light Volumes) when ExportSettings.useVrc2SboxShaders is on, else shaders/complex.shader. Poiyomi materials use
+    /// shaders/vrc2sbox/vrc2sbox_poiyomi.shader (Extensions/Poiyomi) when that setting is on.
     /// </summary>
     internal sealed class MaterialExporter
     {
-        enum Profile { Standard, StandardSpecular, Autodesk, Unlit, Legacy, Mobile, VrcMobile, Poiyomi, LilToon, Uts, Silent, Urp, Generic }
+        enum Profile { Standard, StandardSpecular, Autodesk, Unlit, Legacy, Mobile, VrcMobile, Poiyomi, LilToon, Uts, Silent, Urp, LightVolumesPbr, Generic }
+
+        const string ComplexShader = "shaders/complex.shader";
+        const string Vrc2SboxLitShader = "shaders/vrc2sbox/vrc2sbox_lit.shader";
 
         enum Blend { Opaque, Cutout, Translucent }
 
@@ -37,6 +44,11 @@ namespace VRC2Sbox.Exporter
         {
             this.ctx = ctx;
         }
+
+        bool UseVrc2SboxShaders => ctx.Settings != null && ctx.Settings.useVrc2SboxShaders;
+
+        /// <summary>PBR shader of the mapped (non-Poiyomi) materials: vrc2sbox_lit (Light Volumes) or complex.</summary>
+        string LitShader => UseVrc2SboxShaders ? Vrc2SboxLitShader : ComplexShader;
 
         // ------------------------------------------------------------------ API
 
@@ -66,7 +78,7 @@ namespace VRC2Sbox.Exporter
         {
             if (defaultPath != null) return defaultPath;
             string name = NameUtil.Unique(usedNames, "vrc2sbox_default");
-            var sb = Begin("(default)", "-", "shaders/complex.shader");
+            var sb = Begin("(default)", "-", LitShader);
             Line(sb, "TextureColor", ctx.Textures.White());
             Line(sb, "g_vColorTint", Vec(1, 1, 1, 0));
             Line(sb, "TextureRoughness", ctx.Textures.Solid("rough", Gray(0.8f)));
@@ -92,6 +104,8 @@ namespace VRC2Sbox.Exporter
             if (n.Contains("autodesk interactive")) return Profile.Autodesk;
             if (n == "standard (specular setup)") return Profile.StandardSpecular;
             if (n == "standard" || n == "standard (roughness setup)") return Profile.Standard;
+            // REDSIM VRC Light Volumes ASE samples: "Light Volume Samples/Light Volume PBR[ Cutout| Transparent]"
+            if ((n.StartsWith("light volume samples/") || n.StartsWith("light volumes/")) && n.Contains("pbr")) return Profile.LightVolumesPbr;
             if (n.Contains("poiyomi")) return Profile.Poiyomi;
             if (n.Contains("liltoon") || n.StartsWith("_lil/") || n.Contains("/lil")) return Profile.LilToon;
             if (n.Contains("unitychantoonshader") || n.Contains("toon_doubleshade") || n.Contains("uts2")) return Profile.Uts;
@@ -279,6 +293,9 @@ namespace VRC2Sbox.Exporter
             var blend = DetectBlend(m, profile);
             string name = NameUtil.Unique(usedNames, NameUtil.Sanitize(m.name));
 
+            if (profile == Profile.Poiyomi && UseVrc2SboxShaders)
+                return ExportPoiyomi(m, shaderName, name);
+
             if (profile == Profile.Generic)
                 ctx.Report.InfoOnce("shader:" + shaderName, "Shader '" + shaderName + "': generic mapping (main texture + color).");
             if (IsToon(profile))
@@ -299,7 +316,7 @@ namespace VRC2Sbox.Exporter
             string albedoPath = albedo != null ? ctx.Textures.Export(albedo, false) : null;
             if (albedoPath == null) albedoPath = ctx.Textures.White();
 
-            var sb = Begin(m.name, shaderName, "shaders/complex.shader");
+            var sb = Begin(m.name, shaderName, LitShader);
             sb.AppendLine("\t//---- Color ----");
             Line(sb, "TextureColor", albedoPath);
             Line(sb, "g_vColorTint", Vec(color.r, color.g, color.b, 0f));
@@ -341,7 +358,7 @@ namespace VRC2Sbox.Exporter
             }
 
             // Double-sided
-            float cull = FirstNumber(m, 2f, "_Cull", "_CullMode");
+            float cull = FirstNumber(m, 2f, "_Cull", "_CullMode", "_Culling");
             if (Mathf.RoundToInt(cull) == 0) Line(sb, "F_RENDER_BACKFACES", 1);
 
             // Normal map
@@ -364,6 +381,17 @@ namespace VRC2Sbox.Exporter
             // Occlusion
             string aoProp;
             Texture ao = FirstTex(m, OcclusionProps, out aoProp);
+            if (profile == Profile.LightVolumesPbr)
+            {
+                // "Metal AO Smoothness" map: AO = lerp(1, G, _OcclusionStrength)
+                ao = null;
+                Texture packed = GetTex(m, "_MetallicGlossMap");
+                if (packed != null)
+                {
+                    string aop = ChannelMap(packed, 1, 1f, false, name + "_ao", FirstNumber(m, 1f, "_OcclusionStrength"));
+                    if (aop != null) Line(sb, "TextureAmbientOcclusion", aop);
+                }
+            }
             if (ao != null && profile != Profile.Unlit)
             {
                 string aop = ctx.Textures.Export(ao, false);
@@ -375,7 +403,7 @@ namespace VRC2Sbox.Exporter
 
             sb.AppendLine("}");
             if (profile == Profile.Unlit)
-                ctx.Report.InfoOnce("unlit", "Unlit materials are approximated with complex.shader + self-illumination (F_SELF_ILLUM).");
+                ctx.Report.InfoOnce("unlit", "Unlit materials are approximated with the lit shader + self-illumination (F_SELF_ILLUM).");
             return Write(name, sb);
         }
 
@@ -457,6 +485,19 @@ namespace VRC2Sbox.Exporter
                     }
                     break;
                 }
+                case Profile.LightVolumesPbr:
+                {
+                    // R = metallic * _Metallic, A = smoothness * _Glossiness (G = AO, handled with the occlusion)
+                    metalTex = GetTex(m, "_MetallicGlossMap");
+                    metalConst = FirstNumber(m, 0f, "_Metallic");
+                    smoothConst = FirstNumber(m, 1f, "_Glossiness");
+                    if (metalTex != null)
+                    {
+                        smoothTex = metalTex;
+                        smoothScale = smoothConst;
+                    }
+                    break;
+                }
                 case Profile.Unlit:
                     smoothConst = 0f;
                     break;
@@ -480,7 +521,7 @@ namespace VRC2Sbox.Exporter
 
             string metalPath = null;
             if (metalTex != null)
-                metalPath = ChannelMap(metalTex, 0, 1f, false, matName + "_metal");
+                metalPath = ChannelMap(metalTex, 0, p == Profile.LightVolumesPbr ? metalConst : 1f, false, matName + "_metal");
             else if (metalConst > 0.001f)
                 metalPath = ctx.Textures.Solid("metal", Gray(metalConst));
             if (metalPath != null)
@@ -551,8 +592,11 @@ namespace VRC2Sbox.Exporter
             Line(sb, "g_flSelfIllumScale", NameUtil.F3(scale));
         }
 
-        /// <summary>Extracts one texture channel as grayscale (optional 1-v inversion) and writes it as PNG.</summary>
-        string ChannelMap(Texture tex, int channel, float scale, bool invert, string name)
+        /// <summary>
+        /// Extracts one texture channel as grayscale (optional 1-v inversion) and writes it as PNG.
+        /// lerpFromWhite &lt; 1 blends the result towards white (AO strength): v = lerp(1, v, lerpFromWhite).
+        /// </summary>
+        string ChannelMap(Texture tex, int channel, float scale, bool invert, string name, float lerpFromWhite = 1f)
         {
             Color32[] px;
             int w, h;
@@ -564,10 +608,25 @@ namespace VRC2Sbox.Exporter
                 byte b = channel == 0 ? c.r : channel == 1 ? c.g : channel == 2 ? c.b : c.a;
                 float v = Mathf.Clamp01(b / 255f * scale);
                 if (invert) v = 1f - v;
+                if (lerpFromWhite < 1f) v = 1f + (v - 1f) * lerpFromWhite;
                 byte o = TextureExporter.ToByte(v);
                 outPx[i] = new Color32(o, o, o, 255);
             }
             return ctx.Textures.WriteGenerated(name, outPx, w, h);
+        }
+
+        // ------------------------------------------------------------------ Poiyomi
+
+        /// <summary>Poiyomi Toon / Pro -> shaders/vrc2sbox/vrc2sbox_poiyomi.shader (Extensions/Poiyomi, SPEC §9.7).</summary>
+        string ExportPoiyomi(Material m, string shaderName, string name)
+        {
+            var res = PoiyomiExport.Map(ctx, m, name);
+            var sb = Begin(m.name, shaderName, PoiyomiMapper.ShaderPath);
+            if (res.Locked) sb.AppendLine("\t// Locked Poiyomi shader: values read from the material properties.");
+            foreach (var line in res.Lines) sb.AppendLine(line);
+            sb.AppendLine("}");
+            ctx.Report.InfoOnce("poiyomi", "Poiyomi materials use shaders/vrc2sbox/vrc2sbox_poiyomi.shader (toon lighting, matcap, rim, emission, AudioLink, Light Volumes).");
+            return Write(name, sb);
         }
 
         // ------------------------------------------------------------------ Terrain
@@ -593,7 +652,7 @@ namespace VRC2Sbox.Exporter
                 if (layers.Length > 1)
                     ctx.Report.Obj(terrain.gameObject, "terrain: only the first layer (" + layer.name + ") of " + layers.Length + " is exported.");
                 string name = NameUtil.Unique(usedNames, NameUtil.Sanitize("terrain_" + td.name));
-                var sb = Begin(td.name + " (terrain)", "TerrainLayer", "shaders/complex.shader");
+                var sb = Begin(td.name + " (terrain)", "TerrainLayer", LitShader);
                 string albedo = layer.diffuseTexture != null ? ctx.Textures.Export(layer.diffuseTexture, false) : null;
                 Line(sb, "TextureColor", albedo ?? ctx.Textures.White());
                 Line(sb, "g_vColorTint", Vec(1, 1, 1, 0));

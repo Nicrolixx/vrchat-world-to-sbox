@@ -35,6 +35,8 @@ namespace VRC2Sbox.Exporter
         public UdonProgramExporter Udon;
         public UdonSharpTranspiler Transpiler;
         public SceneExporter Scene;
+        /// <summary>Third-party system exporters (Light Volumes, AudioLink...), SPEC §9.</summary>
+        public System.Collections.Generic.List<ExtensionExporter> Extensions;
 
         static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
@@ -63,6 +65,7 @@ namespace VRC2Sbox.Exporter
             Udon = new UdonProgramExporter(this);
             Transpiler = new UdonSharpTranspiler(this);
             Scene = new SceneExporter(this);
+            Extensions = ExtensionExporters.Create();
         }
 
         /// <summary>s&amp;box resource path (relative to Assets/, '/' separators).</summary>

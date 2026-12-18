@@ -380,3 +380,229 @@ Identity is stable: same native object ⇒ same wrapper (cached per `Sandbox.Gam
 - `ExportReport`: lists everything unsupported, per object, into `export_report.txt`.
 
 Without the VRChat SDK, the tool still exports geometry, materials and lights.
+
+## 9. Extensions (third-party world systems)
+
+Third-party VRChat world systems are converted by **extensions**: each one has a Unity side and an s&box side, and plugs into the core without editing it.
+
+### 9.1 Unity side — `Editor/Extensions/<Name>/`
+
+Subclass `VRC2Sbox.Exporter.ExtensionExporter` (`Editor/Export/ExtensionExporter.cs`); subclasses are discovered with `TypeCache` and instantiated once per export (`ExportContext.Extensions`).
+
+| Member | Role |
+|---|---|
+| `Key` | name of the world-level section in `world.json` `"extensions"` |
+| `BeginScene(ctx)` | before the scene is walked |
+| `Claim(c, udonSharpClass, out ctype)` | return a component `"type"` to take over a component, **before** the generic Udon/UdonSharp handling (so an UdonSharp system can be replaced by a native implementation). `ctype` = full name of the s&box `UnityEngine.Component` wrapper used when scripts reference it. |
+| `Export(c, udonSharpClass, ctx)` | JSON of a claimed component (`"type"` = the claimed type). Encode references with `ctx.Values` (§4). |
+| `EndScene(ctx)` | JSON section written to `world.json` `"extensions"[Key]` |
+
+Extension-specific assets go to `Assets/vrcworld/<world>/<key>/`. Use `ctx.WriteText` / `ctx.WorldDir` / `ctx.WorldRes`, `ctx.Textures`, `ctx.Report`.
+
+### 9.2 s&box side — `Code/Extensions/<Name>/`
+
+`Code/Core/VrcExtensions.cs`:
+
+| Type | Role |
+|---|---|
+| `IVrcComponentFactory` | `Type` (world.json component type), `Create(go, json, ctx)` at load step 2 (objects disabled; return the component that references to this index resolve to), `Resolve(created, json, ctx)` once every object/host exists (`ctx.DecodeValue` decodes §4 values). Discovered with `TypeLibrary`. |
+| `IVrcWorldExtension` | `Key`, `OnWorldLoaded(section, ctx)` with the `"extensions"[Key]` section, after objects, hosts and scene settings. |
+| `IUnityWrappable` | implemented by a custom `Sandbox.Component` to give scripts a `UnityEngine.Component` wrapper (`GetComponent`, serialized fields, Udon heap references). |
+| `VrcShaderGlobals` | global shader attributes (`Set(name, float/int/bool/Vector3/Vector4/Texture)`, `SetBuffer(name, GpuBuffer)`), applied each frame to every camera's `RenderAttributes`. |
+
+### 9.3 Shaders — `Assets/shaders/vrc2sbox/`
+
+`vrc2sbox_common.hlsl` gives `V2S_ToUnityPos/Dir`, `V2S_ToSboxPos/Dir`. Data computed in Unity space (Light Volumes, AudioLink) is sampled by converting the s&box world position/normal to Unity space first.
+
+| File | Owner | Content |
+|---|---|---|
+| `lightvolumes.hlsl` | Light Volumes | port of `LightVolumes.cginc`: `LightVolumeSH(worldPosUnity, out L0, out L1r, out L1g, out L1b)`, `LightVolumeEvaluate(normalUnity, L0, L1r, L1g, L1b)`, additive-only variant, `_UdonLightVolumeEnabled` guard |
+| `audiolink.hlsl` | AudioLink | port of `AudioLink.cginc` API (`AudioLinkData`, `AudioLinkLerp`, `AudioLinkIsAvailable`, constants `ALPASS_*`, `AUDIOLINK_*`) reading the global `_AudioTexture` |
+| `vrc2sbox_lit.shader` | Light Volumes | PBR shader with the **same material parameters as `complex.shader`** used by the exporter (TextureColor, g_vColorTint, TextureNormal, TextureRoughness, TextureMetalness, F_METALNESS_TEXTURE, F_ALPHA_TEST, F_TRANSLUCENT, F_SELF_ILLUM, TextureSelfIllumMask, g_vSelfIllumTint, g_flSelfIllumScale) + Light Volumes indirect light |
+| `vrc2sbox_poiyomi.shader` | Poiyomi | Poiyomi-for-worlds subset, includes both `lightvolumes.hlsl` and `audiolink.hlsl` |
+
+Global attribute names keep the Unity/VRChat names (`_UdonLightVolume*`, `_AudioTexture`, …) so ported HLSL stays close to the original.
+
+### 9.4 AudioLink C# API (used by other extensions)
+
+`VRC2Sbox.Extensions.AudioLink.AudioLinkRuntime` (static, s&box side):
+
+| Member | Meaning |
+|---|---|
+| `bool Available` | an AudioLink instance is running and has an audio source |
+| `float Band(int band, int delay = 0)` | band 0..3 (bass, low-mid, high-mid, treble), history 0..127, 0..1 (like `AudioLinkData(ALPASS_AUDIOLINK + uint2(delay, band))`) |
+| `float FilteredBand(int band, int filter)` | filtered level, filter 0..15 (`ALPASS_FILTEREDAUDIOLINK`) |
+| `UnityEngine.Color ThemeColor(int index)` | theme colour 0..3 |
+| `float Chronotensity(int band, int mode)` | chronotensity value, mode 0..7 |
+| `float Volume` | RMS level 0..1 |
+
+### 9.5 Light Volumes
+
+Extension for REDSIM's [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes) 3.x (`red.sim.lightvolumes`, UdonSharp or MonoBehaviour builds). Its behaviours are **claimed** (never transpiled nor run by the VM) and replaced by a native packer that uploads the same shader globals as `LightVolumeManager`. All Light Volumes data stays in **Unity space** (metres, Y up), like the original; shaders convert s&box positions/normals with `V2S_ToUnityPos/Dir` before sampling.
+
+**Unity side** — `Editor/Extensions/LightVolumes/` (`LightVolumesExporter`, `LightVolumesTextures`; `Key = "lightVolumes"`, reflection only). Classes are matched by full name `VRCLightVolumes.<Class>` (or by simple name in a `*LightVolumes` namespace); values are read from the component, its UdonSharp proxy, or the Udon public variables.
+
+| Claimed class | world.json `type` | `ctype` |
+|---|---|---|
+| `LightVolumeManager` | `LightVolumeManager` | `VRCLightVolumes.LightVolumeManager` |
+| `LightVolumeInstance` | `LightVolumeInstance` | `VRCLightVolumes.LightVolumeInstance` |
+| `PointLightVolumeInstance` | `PointLightVolumeInstance` | `VRCLightVolumes.PointLightVolumeInstance` |
+| `LightVolumeAudioLink` | `LightVolumeAudioLink` | `VRCLightVolumes.LightVolumeAudioLink` |
+| `LightVolumeTVGI` | `LightVolumeTVGI` | `VRCLightVolumes.LightVolumeTVGI` |
+| `LightVolumeSetup`, `LightVolume`, `PointLightVolume` (editor-only 2.x migration data) | `LightVolumesLegacy` (`unityType`) | — (no s&box component) |
+
+Component fields (colours are **as authored**, i.e. gamma `[r,g,b]` like the Unity `Color` field; the runtime applies `.linear` like the manager):
+
+- `LightVolumeManager`: `enabled`, `lightProbesBlending`, `sharpBounds`, `autoUpdateVolumes`, `additiveMaxOverdraw`, `lightsBrightnessCutoff`.
+- `LightVolumeInstance`: `enabled`, `isDynamic`, `isAdditive`, `color`, `intensity`, `smoothBlending`, `uvw` (`[[x,y,z,scaleX],[x,y,z,scaleY],[x,y,z,scaleZ]]` = `BoundsUvwMin0..2`), `invBakedRotation` (`[x,y,z,w]`, Unity), `weight` (`RegistryWeight`), `order` (`RegistryOrder`), `registryIndex` (index in the manager's `LightVolumeInstances`, -1 if absent). The volume's transform (local `-0.5..0.5` box = its scale) is NOT exported separately: the runtime rebuilds `InvWorldMatrix`, the edge smoothing and the relative L1 rotation from the object's Unity-space `localToWorldMatrix` (shim `Transform`), once for static volumes and every frame for dynamic ones (`autoUpdateVolumes`).
+- `PointLightVolumeInstance`: `enabled`, `isDynamic`, `lightType` (0 point, 1 spot, 2 area), `color`, `intensity`, `shadingStrength`, `lightSourceSize`, `inverseSquaredRange`, `angle` (spot half angle, rad), `coneFalloff`, `spotCookieAspect`, `projectionMode` (0 parametric, 1 LUT, 2 cookie/cubemap; forced to 0 when the source can't be exported), `customSource` (index in `customTextures.sources`, -1), `weight`, `order`, `registryIndex`. Position / direction / rotation / scale-derived values (`SquaredScale`, area `Width`/`Height`, `AreaCookieMirror`) come from the transform at runtime; `SquaredRange` is recomputed with the manager's `ComputePointLightRange`.
+- `LightVolumeAudioLink`: `enabled`, `audioBand` (0..3, 4 = volume), `delay`, `smoothingEnabled`, `smoothing`, `invert`, `minimumAdd`, `maximumAdd`, `minimumMultiply`, `maximumMultiply`, `colorMode` (-1 auto, 0..3 theme, 4 override, 5 no change), `normalizeColors`, `color` (`[r,g,b,a]`), `setBaseColor`, `materialsIntensity`, `targetLightVolumes`, `targetPointLightVolumes`, `targetMeshRenderers` (§4 values).
+- `LightVolumeTVGI`: `enabled`, `antiFlickering`, `clampSampleLightness`, `sampleLightnessRange` (`[min,max]`), `texture` (source image path of a static texture, or null), `renderTexture` (name of a Unity RenderTexture — a video screen — to be supplied at runtime, or null), `targetLightVolumes`, `targetPointLightVolumes`.
+
+World section `extensions.lightVolumes`:
+
+```jsonc
+{
+  "version": 3,
+  "manager": objId | null,
+  "atlas": { "path": "vrcworld/<w>/lightvolumes/atlas.rgba16f", "size": [w, h, d], "format": "RGBA16F" } | null,
+  "customTextures": {                                   // or null when no cookie / LUT / cubemap is used
+    "path": "vrcworld/<w>/lightvolumes/custom.rgba16f", "size": [w, h], "slices": n, "cubemaps": k, "format": "RGBA16F", "mips": 1,
+    "sources": [ { "name": "tex", "kind": "cube|2d", "resolvedId": id, "firstSlice": s, "average": [r, g, b, a] } ]
+  },
+  "ambientSH": { "r": [x, y, z, w], "g": [...], "b": [...] }   // Unity ambient probe as unity_SHA* (xyz = L1, w = L0), Unity space
+}
+```
+
+Binary assets (`Assets/vrcworld/<world>/lightvolumes/`), loaded with `FileSystem.Mounted.ReadAllBytes`:
+
+- `atlas.rgba16f`: the manager's `LightVolumeAtlas` (fallback `LightVolumeAtlasBase`), raw little-endian IEEE half RGBA, x fastest then y then z, texel (0,0,0) = uvw 0 (Unity `GetPixels` order); `w*h*d*8` bytes. s&box: `Texture.CreateVolume( w, h, d, ImageFormat.RGBA16161616F ).WithData( bytes )`.
+- `custom.rgba16f`: the manager's `_UdonPointLightVolumeTexture` layout, `slices` slices of `w*h` RGBA16F (row 0 = uv v 0): 6 face slices per cubemap first (rendered with the package's `Hidden/CubeFace` shader, so `LV_CubemapUvFace` stays exact), then one slice per 2D cookie / LUT (blitted to linear float). Without cubemaps one unused slice precedes the 2D slices (v2 ABI: a point LUT id 0 would read as parametric), hence `resolvedId(cube i) = i`, `resolvedId(2d j) = cubemaps + (cubemaps == 0 ? 1 : 0) + j`. Resolution = the manager's `CustomTexturesWidth/Height` clamped to 16..1024; mip 0 only. s&box: `Texture.CreateArray( w, h, slices, ImageFormat.RGBA16161616F )`.
+
+**s&box side** — `Code/Extensions/LightVolumes/` (namespace `VRC2Sbox.Extensions.LightVolumes`):
+
+- Factories for every type above, `LightVolumesWorldExtension` (`Key = "lightVolumes"`: textures, sources, ambient SH), components `LightVolumeManagerComponent`, `LightVolumeComponent`, `PointLightVolumeComponent`, `LightVolumeAudioLinkComponent` (drives target colours from `AudioLinkRuntime`, §9.4, and renderers through `MaterialPropertyBlock` + `g_vSelfIllumTint`), `LightVolumeTVGIComponent` (average colour of `Texture` via `GetPixelsAsync` on its last mip; `LightVolumeTVGIComponent.RegisterTexture( renderTextureName, texture )` lets a video player provide the screen texture).
+- `LightVolumeRuntime` (static): registries, manager settings (+ VRC2Sbox `Intensity` multiplier and `Speculars` switch), `MarkDirty()`, `EnabledCount`, `EnabledIDs`; `Tick()` runs from `LightVolumeFrameSystem` (`Stage.FinishUpdate`, order 900, before `VrcFrameSystem` applies `VrcShaderGlobals`). It repacks when something changed, every frame while a dynamic volume / light is active, and when an object's active state changes. Packing = `LightVolumeManager.UpdateVolumes`: active volumes sorted by weight (desc), order, registry index; additive first; max 32; point lights in manager registry order, max 128.
+- Script wrappers in namespace **`VRCLightVolumes`**: `LightVolumeManager`, `LightVolumeInstance`, `PointLightVolumeInstance`, `LightVolumeAudioLink`, `LightVolumeTVGI` (+ enums `AudioLinkBand`, `AudioLinkColor`) with the public fields as properties and the runtime methods (`SetColor`, `SetIntensity`, `SetColorAndIntensity`, `SetDynamic`, `SetAdditive`, `SetWeight`, `SetSmoothBlending`, `UpdateTransform`, `SetSpotLight`, `SetPointLight`, `SetAreaLight`, `SetParametric`, `SetLut`, `SetCustomTexture` (exported textures only, matched by name), `SetShadingStrength`, `SetLightSourceSize`, `UpdateVolumes`…). They implement `IUdonEventReceiver` (fields by name with their change logic, parameterless methods by name), so VM programs work through the existing externs. The transpiler treats `VRCLightVolumes` as a shim namespace (the package sources are never transpiled).
+
+Shader globals (all through `VrcShaderGlobals`; names = the original ones):
+
+| Name | Type | Content |
+|---|---|---|
+| `_UdonLightVolumeEnabled`, `_UdonLightVolumeVersion` (3), `_UdonLightVolumeCount`, `_UdonLightVolumeAdditiveCount`, `_UdonLightVolumeAdditiveMaxOverdraw`, `_UdonLightVolumeProbesBlend`, `_UdonLightVolumeSharpBounds`, `_UdonPointLightVolumeCount`, `_UdonPointLightVolumeCubeCount`, `_UdonLightBrightnessCutoff`, `_UdonPointLightVolumeTextureTexelCount`, `_UdonPointLightVolumeTextureMaxMip` (0) | float | as the manager |
+| `_UdonLightVolumeInvWorldMatrix` | `StructuredBuffer<float4>` [32×4] | rows 0..3 of each world→local matrix |
+| `_UdonLightVolumeRotation` | `StructuredBuffer<float4>` [32×2] | rows 0 and 1 of the relative L1 rotation |
+| `_UdonLightVolumeInvLocalEdgeSmooth`, `_UdonLightVolumeColor` | `StructuredBuffer<float4>` [32] | as the manager (colour rgb = linear × intensity, a = rotated flag) |
+| `_UdonLightVolumeUvwScale` | `StructuredBuffer<float4>` [32×3] | `BoundsUvwMin0..2` |
+| `_UdonPointLightVolumePosition/Color/ExtraData/Direction/CustomID` | `StructuredBuffer<float4>` [128] | as `WritePointLightShaderData` (no shadow ids: `CustomID.y` = 0 + (1 − shading) or 10000) |
+| `_UdonLightVolume` | `Texture3D` | atlas |
+| `_UdonPointLightVolumeTexture` | `Texture2DArray` | custom textures |
+| `_V2S_SHAr/g/b` | float4 | constant light probe (from `ambientSH`) |
+| `_V2S_LightVolumeIntensity`, `_V2S_LightVolumeSpecular` | float | VRC2Sbox multiplier, specular switch |
+
+**Shaders** — `lightvolumes.hlsl` ports `LightVolumes.cginc` (regular volume selection + edge blending + probe blending + sharp bounds, additive volumes with overdraw limit, point / spot / area light volumes with LUTs, cookies, cubemaps, normal-mask shading, GGX speculars) with the same public functions (`LightVolumeSH`, `LightVolumeSH_L0`, `LightVolumeAdditiveSH(_L0)`, `LightVolumeEvaluate`, `LightVolumeSpecular(Dominant)`, `LightVolumeSHSpecular`, `LightVolumeAdditiveSHSpecular`, `LightVolumesEnabled`, `LightVolumesVersion`; explicit overloads instead of default arguments), Unity-space inputs, plus `V2S_LightVolumeDiffuse( posSbox, normalSbox )` and `V2S_LightVolumeSHSpecularProbe( posSbox, normalSbox, viewSbox, f0, smoothness, out diffuse, out specular )` which returns the light-probe share so a material keeps the s&box indirect light there. Globals use `[Attribute( "Name" )]`; define `V2S_LV_LEGACY_SYNTAX` for `< Attribute( "Name" ); >`, or predefine `V2S_LV_GLOBAL( T, N )` / `V2S_LV_SAMPLER_LINEAR_CLAMP( N )`. `vrc2sbox_lit.shader` is a surface (`import sbox.surface.v1`) with the complex.shader parameters of §9.3 (+ `g_vTexCoordScale/Offset`, `g_flAlphaTestReference`, `g_flOpacityScale`, `F_RENDER_BACKFACES`, `TextureAmbientOcclusion`); its `Shade` hook replaces the engine's indirect diffuse with the Light Volumes (probe share kept) and adds their speculars.
+
+**Not supported**: point light baked / runtime shadows (normal-mask shading is kept), froxel clustering (sequential light loop instead), material-driven (`CustomTextureMaterial`) or auto-updated cookies (static snapshot), area-cookie mip prefiltering (mip 0), Unity light-probe interpolation (constant ambient probe for `LightVolumeSH`; the engine's indirect light in `vrc2sbox_lit`), `ForceSceneLighting`, Bakery / in-editor baking, the debugger and detector extras. Baked lights should not also be recreated as realtime s&box lights in worlds lit by volumes (`IncludeBakedLights` off) or their light is counted twice.
+
+### 9.6 AudioLink
+
+Extension for llealloo's [AudioLink](https://github.com/llealloo/audiolink) (2.x/1.x, UdonSharp or MonoBehaviour builds; 0.2.x `VRCAudioLink` namespace is claimed too). The UdonSharp scripts of the package are **not** transpiled: they are claimed by the extension and replaced by native s&box components.
+
+**Unity side** — `Editor/Extensions/AudioLink/AudioLinkExporter.cs` (`Key = "audioLink"`, reflection only, AudioLink is not a compile dependency). Values are read from the UdonSharp proxy (falling back to the Udon public variables) or from the MonoBehaviour.
+
+| Claimed class (namespace `AudioLink`) | world.json `type` | `ctype` | Fields |
+|---|---|---|---|
+| `AudioLink` | `AudioLink` | `AudioLink.AudioLink` | `audioSource`, `optionalRightAudioSource` (§4 `Component` refs), `gain`, `bass`, `treble`, `x0..x3`, `threshold0..3`, `fadeLength`, `fadeExpFalloff`, `autogain`, `autogainDerate`, `themeColorMode`, `customThemeColor0..3` (`[r,g,b,a]`, gamma, as in the inspector), `customString1/2`, `autoSetMediaState`, `audioDataToggle`, `enabled` |
+| `AudioLinkController` | `AudioLinkController` | `AudioLink.AudioLinkController` | `audioLink` (§4 ref), `controllerSyncMode`, and when its UI is readable the slider/toggle values `gain`, `fadeLength`, `fadeExpFalloff`, `autogain`, `x0..x3`, `threshold0..3`, `power` |
+| `AudioReactiveLight` | `AudioReactiveLight` | `AudioLink.AudioReactiveLight` | `audioLink`, `band`, `smooth`, `delay`, `colorMode`, `affectIntensity`, `intensityMultiplier`, `hueShift` |
+| `AudioReactiveObject` | `AudioReactiveObject` | `AudioLink.AudioReactiveObject` | `audioLink`, `band`, `smooth`, `delay`, `position`, `rotation`, `scale` (`[x,y,z]`, **Unity space**: applied through the Unity `Transform` shim) |
+| `AudioReactiveSurface` | `AudioReactiveSurface` | `AudioLink.AudioReactiveSurface` | `band`, `smooth`, `delay`, `color` (linear `[r,g,b,a]`), `intensity`, `hueShift`, `pulseLength`, `pulseRotation` |
+| `ThemeColorController(V0)`, `AudioLinkControllerV0`, `AudioLinkControllerHandle`, `GlobalSlider`, `GlobalToggle`, `AudioReactiveBlendshapes`, `AudioReactiveSurfaceArray`, `AudioLinkZone`, `AudioLinkMiniPlayer(Controller)` | `AudioLinkInert` | `AudioLink.<Class>` | `class` (no s&box component; references resolve to null) |
+
+World section `extensions.audioLink` = `{ "audioLinks": n, "reactives": n, "notConverted": n }` (informational).
+
+**s&box side** — `Code/Extensions/AudioLink/` (namespace `VRC2Sbox.Extensions.AudioLink`, factories discovered through `IVrcComponentFactory`):
+
+- `AudioLinkComponent : Sandbox.Component, IUnityWrappable` — every frame: reads the output of its `VrcAudioSource` (the clip is decoded once with `SoundFile.GetSamplesInterleavedAsync()` and cached; the last 4092 samples at 48 kHz before `VrcAudioSource.Time` are rebuilt, pitch and loop included; s&box exposes no per-voice output buffer), runs `AudioLinkCrt` and uploads the texture. `IAudioLinkInput ExternalInput` replaces the clip reader (video players, streams). Only the last enabled instance (`AudioLinkRuntime.Active`) publishes the globals.
+- `AudioLinkCrt` — engine-independent CPU port of `AudioLink.shader`, same 128×64 layout and maths: waveform (24k/48k/12k/differential), DFT (240 quarter-tone bins + 16 spare, triangular window, treble LUT), 4-band history at 90 Hz, general VU + autogain + info pixels (version 3.02/3.00/1.02, FPS, instance/local/network/UTC time, media state, player count/master, theme colours, source position in Unity space), ColorChord notes/colours/strip/lights, autocorrelator, filtered 4-band, chronotensity, filtered VU, global strings (local player, master, custom 1/2). The Unity zone order and double-buffer swaps are reproduced with 4 commit groups. ~1 ms per frame, no per-frame allocation.
+- Shader globals (through `VrcShaderGlobals`): `_AudioTexture` (`Sandbox.Texture`, RGBA32323232F, 128×64, row 0 = AudioLink y 0) and `_AudioTexture_TexelSize` = `(1/128, 1/64, 128, 64)`, or `(0,0,0,0)` with `_AudioTexture` removed when AudioLink is off.
+- `AudioLinkRuntime` (§9.4) also offers `Active`, `Data(x, y)`, `BandAsSmooth(band, delay, smooth)`, `AmplitudeAtFrequency(hz)`, `Texture`.
+- `AudioLinkControllerComponent` (no UI: applies the exported slider values at start), `AudioReactiveLightComponent` (drives the Unity `Light` shim), `AudioReactiveObjectComponent` (Unity `Transform` shim), `AudioReactiveSurfaceComponent` (per-object attributes `_Band`, `_Delay`, `_HueShift`, `_EmissionColor`, `_Emission`, `_Pulse`, `_PulseRotation`, plus a fallback on `g_vSelfIllumTint` / `g_flSelfIllumScale`).
+- Script shim, namespace **`AudioLink`** (like the original): `AudioLink`, `AudioLinkController`, `AudioReactive`, `AudioReactiveLight/Object/Surface`, `ThemeColorController` (script-only), enums `AudioLinkBand`, `AudioReactiveLightColorMode`, `MediaPlaying`, `MediaLoop`, `ControllerSyncMode`. The original public fields are properties with the same names (`audioSource`, `gain`, `audioData`, `themeColorMode`, `customThemeColor0..3`…); the whole `AudioLink.DataAPI` / `PlayerAPI` is provided (`GetALPass*()`, constants, `GetDataAtPixel`, `GetBandAsSmooth`, `EnableReadback`, `SetMediaPlaying/Volume/Time/Loop`, …). Settings apply immediately (`UpdateSettings()` is a no-op). `GetDataAtPixel` reads the live texture; `audioData` is filled only while readback is enabled, like the original. The custom strings and instance time are not network-synced (instance time = `Networking.GetServerTimeInSeconds()`).
+- Every shim implements `IUdonEventReceiver`, so Udon VM programs reach them with the existing `SendCustomEvent` / `SetProgramVariable` / `GetProgramVariable` externs: fields by name, parameterless methods by name, and methods with parameters through UdonSharp-mangled parameter variables (`__0_x__param`) and return variables (any name ending in `__ret`).
+
+**Shader** — `Assets/shaders/vrc2sbox/audiolink.hlsl`: the full public API of `AudioLink.cginc` with the same names (`ALPASS_*`, `AUDIOLINK_*`, `COLORCHORD_*`, `AudioLinkData`, `AudioLinkLerp(Multiline)`, `AudioLinkIsAvailable`, `AudioLinkGetVersion*`, `AudioLinkDecodeDataAs*`, `AudioLinkCCtoRGB`, `AudioLinkGetAmplitude*`, `AudioLinkGetChronoTime*`, `AudioLinkGetTimeOfDay`, global string accessors, `AudioLinkGetAudioSourcePosition` — Unity space) plus `V2S_AudioLinkBand` / `V2S_AudioLinkFilteredBand`. `AudioLinkIsAvailable()` is true only when the texture is wider than 16 **and** `_AudioTexture_TexelSize.z > 16`. Globals use the `[Attribute( "Name" )]` syntax; define `V2S_AL_LEGACY_SYNTAX` for the `< Attribute( "Name" ); >` form.
+
+**Transpiler** — user scripts that use AudioLink must compile against the shim: `AudioLink` is a shim namespace and scripts declared in namespace `AudioLink` / `VRCAudioLink` (the package itself) are never selected as transpilation dependencies.
+
+### 9.7 Poiyomi
+
+Poiyomi Toon / Pro materials (7.x–10.x, including locked `Hidden/Locked/.poiyomi/...` shaders, whose values are still on the Material) are written for `shaders/vrc2sbox/vrc2sbox_poiyomi.shader` by `Editor/Extensions/Poiyomi/` (`PoiyomiMapper`, pure logic; `PoiyomiUnity`, Unity adapter), called from `MaterialExporter`. With `ExportSettings.useVrc2SboxShaders` off, Poiyomi falls back to the `complex.shader` mapping (§8) and every other material uses `complex.shader` instead of `vrc2sbox_lit.shader`. REDSIM's "Light Volume Samples/Light Volume PBR[ Cutout| Transparent]" materials map like Standard (R = metallic × `_Metallic`, A = smoothness × `_Glossiness`, G = AO lerped by `_OcclusionStrength`, `_Culling`).
+
+Conventions: colours are written as Unity stores them (gamma) and linearised by the shader; `_ST` values are written as-is and applied in Unity UV space (`uvUnity = (u, 1 − v')`); pans are Poiyomi's (UV per `_Time.x` = t/20); generated masks (`_gen` PNG) are grayscale, one channel of the source with Poiyomi's channel/invert applied. "AL" = AudioLink, bands 0–3 = bass…treble, 4 = volume.
+
+| Poiyomi property | vmat parameter | Notes |
+|---|---|---|
+| `_Mode` 0 / 1 / 2, 3, 6, 7, 9 / 4, 5 (or `_SrcBlend`/`_DstBlend`/queue/RenderType when absent) | — / `F_ALPHA_TEST 1` / `F_TRANSLUCENT 1` / `F_TRANSLUCENT 1` + `F_ADDITIVE_BLEND 1` | premultiplied, multiplicative and TransClipping become alpha blend |
+| `_Cutoff` | `g_flAlphaTestReference` | clamped 0.01–0.99 |
+| (translucent) | `g_flOpacityScale` = 1 | |
+| `_Cull` 0 (1) | `F_RENDER_BACKFACES 1` | front culling unsupported → double-sided |
+| `_MainTex`, `_MainTex_ST`, `_MainTexPan` | `TextureColor`, `g_vMainTex_ST`, `g_vMainTexPan` | RGBA, sRGB |
+| `_Color` | `g_vMainColor` (rgba) | |
+| `_MainVertexColoring`, `_MainUseVertexColorAlpha` | `g_flVertexColor`, `g_flVertexColorAlpha` | needs a mesh colour stream (missing = white) |
+| `_MainColorAdjustToggle` → `_Saturation`, `_MainBrightness` | `g_flSaturation`, `g_flBrightness` | hue shift unsupported |
+| `_AlphaMask` (R, `_AlphaMaskInvert`), `_MainAlphaMaskMode`, `_AlphaMask_ST` | `TextureAlphaMask`, `g_flAlphaMaskMode` (1 replace, 2 multiply, 3 add, 4 subtract), `g_vAlphaMask_ST` | strength/offset ignored |
+| `_AlphaMod` | `g_flAlphaMod` | |
+| `_BumpMap`, `_BumpScale`, `_BumpMap_ST` | `TextureNormal`, `g_flNormalStrength`, `g_vNormal_ST` | |
+| `_DetailNormalMap`, `_DetailNormalMapScale`, `_ST` (if `_DetailEnabled`) | `TextureDetailNormal`, `g_flDetailNormalStrength`, `g_vDetailNormal_ST` | whiteout blend |
+| `_DetailMask` (G) | `TextureDetailMask`, `g_vDetailMask_ST` | |
+| `_MochieBRDF` off | `TextureRoughness` = 1, `g_flReflectionStrength` = 0, `g_flSpecularStrength` = 0 | Poiyomi without reflections/specular |
+| `_MochieMetallicMaps` (+ `…RoughnessChannel`, `_MochieRoughnessMultiplier`, `_MochieRoughnessMapInvert`) | `TextureRoughness` = 1 − smoothness | constant map when no texture / channel 4 |
+| `_MochieMetallicMaps` (+ `…MetallicChannel`, `_MochieMetallicMultiplier`, `_MochieMetallicMapInvert`) | `TextureMetalness` | |
+| `_MochieMetallicMaps_ST` | `g_vRm_ST` | |
+| `_MochieReflectionStrength`, `_MochieSpecularStrength` | `g_flReflectionStrength`, `g_flSpecularStrength` | reflection/specular mask channels ignored |
+| `_LightingAOMaps` (R), `_LightDataAOStrengthR`, `_ST` | `TextureAmbientOcclusion`, `g_flAmbientOcclusion`, `g_vAmbientOcclusion_ST` | |
+| `_LightingEnableLightVolumes` (absent = on) | `g_flLightVolumes` | LV replace the indirect diffuse inside the volumes (s&box indirect kept for the probe share, as `vrc2sbox_lit`) |
+| `_LightingLightVolumesSpecular` | `g_flLightVolumesSpecular` | scales the Light Volume speculars |
+| `_LightingMinLightBrightness`, `_LightingCapEnabled`/`_LightingCap`, `_LightingMonochromatic`, `_ShadingEnabled` = 0 | `g_vLightingLimits` (min, max or 0, monochromatic, unlit) | max applies to toon only |
+| `_LightingMode` 6 (Realistic) | — | s&box PBR lighting |
+| `_LightingMode` ≠ 6 | `F_TOON 1`, `g_flToonMode` (0 ramp, 1 smooth border, 2 flat) | per-light half-lambert × shadow visibility |
+| 0 TextureRamp: `_ToonRamp`, `_ShadowOffset` | `TextureToonRamp`, `g_vToonParams.z` | no ramp texture → flat |
+| 1 Multilayer: `_ShadowBorder`, `_ShadowBlur`, `_ShadowColor` | `g_vToonParams.xy`, `g_vShadowColor` | |
+| 2 Wrapped: `_LightingGradientStart/End` | `g_vToonParams.xy` = (mid, half range) | |
+| 5 Flat | `g_flToonMode` = 2 | 3, 4, 7, 8 → smooth border 0.5/0.1 |
+| `_ShadowStrength`, `_LightingShadowColor` | `g_vToonParams.w`, `g_vShadowColor` | |
+| `_DecalEnabled`, `_DecalTexture`, `_DecalColor` | `g_flDecal`, `TextureDecal`, `g_vDecalColor` | decal 0 only |
+| `_DecalPosition`, `_DecalRotation`, `_DecalRotationSpeed` | `g_vDecalTransform` (pos xy, deg, speed) | |
+| `_DecalScale`, `_DecalTiled`, `_DecalSideOffset` | `g_vDecalScale` (xy, tiled), `g_vDecalSideOffset` | |
+| `_DecalBlendType`, `_DecalBlendAlpha`, `_DecalEmissionStrength` | `g_vDecalBlend` | overlay/mixed → replace; decal mask unsupported |
+| `_MatcapEnable` | `F_MATCAP 1` | matcap 0 only |
+| `_Matcap`, `_MatcapColor` | `TextureMatcap`, `g_vMatcapColor` | |
+| `_MatcapIntensity`, `_MatcapBorder`, `_MatcapUVMode`, `_MatcapNormal` | `g_vMatcapParams` | UV modes 1 (top pinch) and 2 (double sided); others → 1 |
+| `_MatcapReplace`, `_MatcapMultiply`, `_MatcapAdd`, `_MatcapScreen` | `g_vMatcapBlend` | |
+| `_MatcapMixed`, `_MatcapAddToLight`, `_MatcapEmissionStrength`, `_MatcapLightMask` | `g_vMatcapBlend2` | |
+| `_MatcapBaseColorMix` | `g_flMatcapBaseColorMix` | |
+| `_MatcapMask` (+ `Channel`, `Invert`), `_ST` | `TextureMatcapMask`, `g_vMatcapMask_ST` | |
+| `_Matcap0ALEnabled`, `_Matcap0ALAlphaAdd(Band)`, `…EmissionAdd(Band)`, `…IntensityAdd(Band)` | `g_vMatcapALAlpha` (min, max, band, enabled), `g_vMatcapALEmission`, `g_vMatcapALIntensity` | |
+| `_EnableRimLighting` | `F_RIM 1` | Poiyomi style; UTS2/lilToon styles approximated |
+| `_RimTex`, `_RimLightColor`, `_RimMask` (+ `Channel`, `Invert`) | `TextureRim`, `g_vRimColor`, `TextureRimMask` | |
+| `_RimWidth`, `_RimBlur` (or 1 − `_RimSharpness`), `_RimPower`, `_Is_NormalMapToRimLight` | `g_vRimShape` | |
+| `_RimPoiBlendMode`, `_RimBlendStrength`, `_RimBaseColorMix`, `_RimBrightness` | `g_vRimBlend` | |
+| `_RimStrength`, `_RimLightingInvert`, `_RimLinear`, `_RimShadowToggle`×`_RimShadowMaskStrength` | `g_vRimOptions` | |
+| `_AudioLinkRimWidthAdd/Band`, `…EmissionAdd/Band`, `…BrightnessAdd/Band` | `g_vRimALWidth`, `g_vRimALEmission`, `g_vRimALBrightness` (min, max, band) | |
+| `_EnableEmission` / `_EnableEmission1` (or `_EMISSION`) | `F_EMISSION 1`; slot `N` = 0 / 1 | written only if strength > 0 or AL |
+| `_EmissionMap{,1}`, `_EmissionColor{,1}` | `TextureEmissionN`, `g_vEmissionNColor` | |
+| `_EmissionMask{,1}` (+ `Channel`, `Invert`) | `TextureEmissionMaskN` | |
+| `_EmissionStrength`, `_EmissionBaseColorAsMap`, `_EmissionReplace0/1`, `_EmissionColorThemeIndex` | `g_vEmissionNParams` (strength, base colour as map, replace, AL theme 0–4) | themes 1–4 resolved from `_GlobalThemeColorN`; ColorChord/AL themes → AL theme colour |
+| `_EmissionMap_ST`, `_EmissionMask_ST`, `_EmissionMapPan`, `_EmissionMaskPan` | `g_vEmissionNMap_ST`, `g_vEmissionNMask_ST`, `g_vEmissionNPan` (map xy, mask zw) | |
+| `_ScrollingEmission`, `_EmissiveScroll_Width/Velocity/Interval` | `g_vEmissionNScroll` (enabled, width, velocity, interval) | position = Unity object space |
+| `_EmissiveScroll_Direction`, `_EmissionScrollingOffset` | `g_vEmissionNScrollDir` (xyz, offset) | scroll curve unsupported |
+| `_EmissionBlinkingEnabled`, `_EmissiveBlink_Min/Max/Velocity` | `g_vEmissionNBlink` (enabled, min, max, velocity) | |
+| `_EmissiveBlink_Mode`, `_EmissionBlinkingOffset`, `_EmissiveBlink_Duty`, `_EmissionScrollingVertexColor` | `g_vEmissionNBlink2` | |
+| `_EmissionAL{N}Enabled`, `…StrengthBand`, `…StrengthMod` | `g_vEmissionNALStrength` (enabled, band, add min, add max) | |
+| `_EmissionAL{N}Multipliers(Band)` | `g_vEmissionNALMult` (min, max, band) | |
+| `_AudioLinkEmission{N}CenterOut(Band)` | `g_vEmissionNALCenterOut` | approximated by the current band level |
+| `_EnableAudioLink` (+ any AL feature above) | `F_AUDIOLINK 1` | |
+| `_AudioLinkSmoothingBass/LowMid/HighMid/Treble` | `g_vALSmoothing` | > 0 reads `ALPASS_FILTEREDAUDIOLINK` |
+
+Not converted (listed in `export_report.txt` per material): outlines, fur, grab pass, dissolve, glitter, flipbook, parallax, subsurface, backlight, environmental/depth rim, cubemap, rim 1, matcaps 1–3, decals 1–3, decal mask, vertex options/glitching/look-at, LTCGI, video effects, pathing, voronoi, truchet, anisotropic/stylized/clear-coat specular, bent normals, second normal map, global masks, RGBA masking, hue shifts, colour themes outside emission, AL colour overrides and chronotensity, UV channels other than UV0 (and panosphere/world/polar UV modes), shadow colour/strength textures, emission light-based/fluorescence/center-out (non-AL).

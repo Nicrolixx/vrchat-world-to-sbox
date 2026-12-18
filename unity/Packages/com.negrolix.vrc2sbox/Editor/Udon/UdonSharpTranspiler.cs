@@ -59,8 +59,21 @@ namespace VRC2Sbox.Exporter
         {
             "System", "System.Collections", "System.Collections.Generic", "System.Linq", "System.Text", "System.Globalization",
             "UnityEngine", "VRC.SDKBase", "VRC.Udon", "VRC.Udon.Common", "VRC.Udon.Common.Interfaces", "VRC.Udon.Common.Enums",
-            "VRC.SDK3.Components", "UdonSharp", "VRC2Sbox"
+            "VRC.SDK3.Components", "UdonSharp", "VRC2Sbox",
+            // Provided natively by s&box extensions (SPEC §9): never transpiled from the package sources.
+            "AudioLink", "VRCAudioLink", "VRCLightVolumes"
         };
+
+        /// <summary>Namespaces whose scripts are implemented by s&amp;box extensions (SPEC §9) instead of being transpiled.</summary>
+        static readonly string[] ExtensionNamespaces = { "AudioLink", "VRCAudioLink", "VRCLightVolumes" };
+
+        static bool IsExtensionNamespace(string ns)
+        {
+            if (string.IsNullOrEmpty(ns)) return false;
+            foreach (var e in ExtensionNamespaces)
+                if (ns == e || ns.StartsWith(e + ".", StringComparison.Ordinal)) return true;
+            return false;
+        }
 
         static readonly HashSet<string> ShimUnityTypes = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -376,6 +389,7 @@ namespace VRC2Sbox.Exporter
             {
                 if (!d.TopLevel || d.Name != name) continue;
                 string ns = d.Namespace;
+                if (IsExtensionNamespace(ns)) continue; // provided by an s&box extension
                 if (string.IsNullOrEmpty(ns)) return true;
                 if (from.Usings.Contains(ns)) return true;
                 foreach (var fns in from.Namespaces)
@@ -394,6 +408,7 @@ namespace VRC2Sbox.Exporter
             string name = t.Name;
             int tick = name.IndexOf('`');
             if (tick >= 0) name = name.Substring(0, tick);
+            if (IsExtensionNamespace(t.Namespace)) return false;
             return convertedTopLevel.Contains(Key(t.Namespace, name));
         }
 

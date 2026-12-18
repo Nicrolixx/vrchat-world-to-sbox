@@ -149,6 +149,7 @@ namespace UnityEngine
 				case VrcObjectSyncComponent o: return new VRC.SDK3.Components.VRCObjectSync( o );
 				case VrcStationComponent st: return new VRC.SDK3.Components.VRCStation( st );
 				case Sandbox.CameraComponent cam: return new Camera( cam );
+				case VRC2Sbox.IUnityWrappable uw: return uw.CreateUnityWrapper(); // extensions (SPEC §9)
 			}
 			return null;
 		}

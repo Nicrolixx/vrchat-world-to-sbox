@@ -51,6 +51,7 @@ public sealed class VrcWorldLoader : Sandbox.Component
 		public UdonVm Vm;
 		public UdonSharp.UdonSharpBehaviour USharp;
 		public IVrcProgram Program;
+		public IVrcComponentFactory Factory;
 	}
 
 	/// <summary>Inactive root object under which the exporter stores referenced prefabs.</summary>
@@ -110,6 +111,7 @@ public sealed class VrcWorldLoader : Sandbox.Component
 			foreach ( var o in _order ) ResolveReferences( o );                 // 4-5. references + publicVars/fields
 			ApplyDescriptor( root["descriptor"] as JsonObject );
 			if ( ApplySceneSettings ) ApplyScene( root["scene"] as JsonObject );
+			ApplyExtensions( root["extensions"] as JsonObject );               // SPEC §9
 			foreach ( var o in _order ) RegisterNetwork( o );                   // networking
 			Activate();                                                         // 6. activation
 		}
@@ -338,8 +340,17 @@ public sealed class VrcWorldLoader : Sandbox.Component
 				SboxApi.InfoOnce( "unsup:" + (string)j["unityType"], $"Unsupported Unity component: {(string)j["unityType"]} (e.g. '{go.Name}')." );
 				break;
 			default:
+			{
+				var factory = VrcExtensions.GetFactory( c.Type );   // extensions (SPEC §9)
+				if ( factory != null )
+				{
+					c.Factory = factory;
+					c.Native = factory.Create( go, j, MakeExtensionContext( null ) );
+					break;
+				}
 				SboxApi.WarnOnce( "ctype:" + c.Type, $"Unknown component type in world.json: {c.Type}" );
 				break;
+			}
 		}
 	}
 
@@ -417,6 +428,39 @@ public sealed class VrcWorldLoader : Sandbox.Component
 		ResolveComponent = ( id, idx, ct ) => ResolveComponent( id, idx, ct, forVm ),
 	};
 
+	// ------------------------------------------------------------------ extensions (SPEC §9)
+
+	VrcLoadContext MakeExtensionContext( UdonDecodeContext dctx )
+	{
+		var worldDir = NormalizePath( WorldJson ) ?? "";
+		int slash = worldDir.LastIndexOf( '/' );
+		return new VrcLoadContext
+		{
+			WorldDir = slash > 0 ? worldDir.Substring( 0, slash ) : worldDir,
+			Root = GameObject,
+			ResolveObject = id => _objs.TryGetValue( id, out var r ) ? r.Go : VrcWorldRuntime.GetObject( id ),
+			DecodeValue = dctx == null ? null : node => UdonValueDecoder.Decode( node, dctx ),
+		};
+	}
+
+	void ApplyExtensions( JsonObject extensions )
+	{
+		if ( extensions == null ) return;
+		var dctx = new UdonDecodeContext
+		{
+			Where = "extensions",
+			ResolveObject = id => _objs.TryGetValue( id, out var r ) ? r.Go : VrcWorldRuntime.GetObject( id ),
+			ResolveComponent = ( id, idx, ct ) => ResolveComponent( id, idx, ct, false ),
+		};
+		var ectx = MakeExtensionContext( dctx );
+		foreach ( var ext in VrcExtensions.WorldExtensions )
+		{
+			if ( extensions[ext.Key] is not JsonObject section ) continue;
+			try { ext.OnWorldLoaded( section, ectx ); }
+			catch ( Exception e ) { Log.Warning( $"[VRC2Sbox] extension {ext.Key}: {e.Message}" ); }
+		}
+	}
+
 	void ResolveReferences( ObjRec o )
 	{
 		foreach ( var c in o.Comps )
@@ -426,6 +470,7 @@ public sealed class VrcWorldLoader : Sandbox.Component
 				if ( c.Vm != null ) ResolveVm( o, c );
 				else if ( c.USharp != null ) ResolveUdonSharp( o, c );
 				else if ( c.Type == "VRCStation" && c.Native is VrcStationComponent st ) ResolveStation( st, c.Json );
+				else if ( c.Factory != null ) c.Factory.Resolve( c.Native, c.Json, MakeExtensionContext( MakeContext( o, c, false ) ) );
 			}
 			catch ( Exception e ) { Log.Warning( $"[VRC2Sbox] {o.Go.Name}: resolving {c.Type} ({e.Message})" ); }
 			// Safety net: a host is never left without a program

@@ -16,6 +16,8 @@ namespace VRC2Sbox.Exporter
         public ObjRecord Owner;
         public Type UdonSharpClass;
         public Component Proxy;
+        /// <summary>Extension that claimed this component (Kind = claimed type), SPEC §9.</summary>
+        public ExtensionExporter Extension;
     }
 
     /// <summary>Converts Unity / VRChat components into JSON entries (SPEC §3).</summary>
@@ -122,6 +124,31 @@ namespace VRC2Sbox.Exporter
             if (c is AudioSource) return Make(c, rec, "AudioSource");
             if (c is Camera) return Make(c, rec, "Camera");
 
+            // Extensions (SPEC §9) are asked first, so they can replace UdonSharp systems with native implementations.
+            if (ctx.Extensions != null && ctx.Extensions.Count > 0)
+            {
+                bool isUdon = UdonBridge.IsUdonBehaviour(c);
+                Type extClass = isUdon ? UdonBridge.GetUdonSharpClass(c) : null;
+                foreach (var ext in ctx.Extensions)
+                {
+                    string ctype;
+                    string kind;
+                    try { kind = ext.Claim(c, extClass, out ctype); }
+                    catch (Exception e) { ctx.Report.Obj(go, ext.Key + ": claim error (" + e.Message + ")."); continue; }
+                    if (string.IsNullOrEmpty(kind)) continue;
+                    var ep = Make(c, rec, kind);
+                    ep.Extension = ext;
+                    ep.UdonSharpClass = extClass;
+                    ep.CType = ctype ?? (extClass != null ? extClass.FullName : t.FullName);
+                    if (extClass != null)
+                    {
+                        ep.Proxy = UdonBridge.FindProxy(c);
+                        alias = ep.Proxy;
+                    }
+                    return ep;
+                }
+            }
+
             if (UdonBridge.IsUdonBehaviour(c))
             {
                 var usClass = UdonBridge.GetUdonSharpClass(c);
@@ -206,6 +233,12 @@ namespace VRC2Sbox.Exporter
         {
             var c = p.Source;
             var go = c.gameObject;
+            if (p.Extension != null)
+            {
+                var ej = p.Extension.Export(c, p.UdonSharpClass, ctx);
+                if (ej == null) ctx.Report.Obj(go, p.Extension.Key + ": component not exported.");
+                return ej;
+            }
             switch (p.Kind)
             {
                 case "MeshRenderer":

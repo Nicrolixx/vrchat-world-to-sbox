@@ -22,6 +22,12 @@ namespace VRC2Sbox.Exporter
         public bool onlyLod0 = true;
         public bool cleanOutput = true;
 
+        /// <summary>
+        /// Writes materials for the VRC2Sbox shaders (shaders/vrc2sbox/: vrc2sbox_lit with VRC Light Volumes, vrc2sbox_poiyomi
+        /// with toon shading / AudioLink). Off = every material uses s&amp;box's complex.shader.
+        /// </summary>
+        public bool useVrc2SboxShaders = true;
+
         /// <summary>Adds import_rotation to the .vmdl files if models appear lying on their side in s&amp;box.</summary>
         public bool compensateObjAxis = false;
         public float objAxisAngle = 90f;

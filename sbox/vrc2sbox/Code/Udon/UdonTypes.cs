@@ -210,6 +210,8 @@ public static class UdonTypes
 		Add<VRC.Udon.Common.Interfaces.IUdonEventReceiver>( "VRC.Udon.Common.Interfaces.IUdonEventReceiver" );
 		Add<UdonSharp.UdonSharpBehaviour>( "UdonSharp.UdonSharpBehaviour" );
 		Add<VRC.SDK3.Components.VRCPickup>( "VRC.SDK3.Components.VRCPickup" );
+		Add<global::AudioLink.AudioLink>( "AudioLink.AudioLink" );             // extension (SPEC §9.6)
+		Add<global::AudioLink.AudioLinkController>( "AudioLink.AudioLinkController" );
 		Add<VRC.SDK3.Components.VRCObjectSync>( "VRC.SDK3.Components.VRCObjectSync" );
 		Add<VRC.SDK3.Components.VRCStation>( "VRC.SDK3.Components.VRCStation" );
 

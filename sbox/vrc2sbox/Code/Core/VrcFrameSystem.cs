@@ -56,6 +56,8 @@ namespace VRC2Sbox
 
 		void OnFinishUpdate()
 		{
+			try { VrcShaderGlobals.ApplyToScene( Scene ); }
+			catch ( System.Exception e ) { SboxApi.WarnOnce( "shaderglobals", "shader globals: " + e.Message ); }
 			var hosts = VrcUdonHost.All;
 			if ( hosts.Count == 0 ) return;
 			var copy = hosts.ToArray();

@@ -220,6 +220,12 @@ namespace VRC2Sbox.Exporter
             var scene = SceneManager.GetActiveScene();
             var roots = scene.GetRootGameObjects();
 
+            foreach (var ext in ctx.Extensions)
+            {
+                try { ext.BeginScene(ctx); }
+                catch (Exception e) { ctx.Report.Warn(ext.Key + ": BeginScene error (" + e.Message + ")."); }
+            }
+
             ctx.Stage("Analyzing scene", 0.02f, 0.13f);
             foreach (var r in roots) PrepareLods(r);
             for (int i = 0; i < roots.Length; i++)
@@ -244,6 +250,18 @@ namespace VRC2Sbox.Exporter
                 .Add("scene", BuildSceneSettings())
                 .Add("descriptor", BuildDescriptor())
                 .Add("objects", objects);
+
+            var extensions = new JObj();
+            foreach (var ext in ctx.Extensions)
+            {
+                try
+                {
+                    var section = ext.EndScene(ctx);
+                    if (section != null) extensions.Add(ext.Key, section);
+                }
+                catch (Exception e) { ctx.Report.Warn(ext.Key + ": EndScene error (" + e.Message + ")."); }
+            }
+            world.Add("extensions", extensions);
 
             if (LightmapSettings.lightmaps != null && LightmapSettings.lightmaps.Length > 0)
                 ctx.Report.Warn("The scene uses " + LightmapSettings.lightmaps.Length + " lightmap(s): baked lighting is not transferred, plan to light the scene in s&box.");

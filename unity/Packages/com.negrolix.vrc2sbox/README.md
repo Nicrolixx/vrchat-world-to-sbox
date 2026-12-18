@@ -44,7 +44,18 @@ Assets/vrcworld/<world>/export_report.txt      detailed report (unsupported feat
 | Max texture size | Downscales larger textures. |
 | Flip normal map green channel | Enable if bumps look inverted. |
 | Compensate OBJ axis | Enable if models appear **lying on their side** in s&box (adds `import_rotation` to the `.vmdl` files). |
+| Use VRC2Sbox shaders (Light Volumes, AudioLink, Poiyomi) | On (default): standard materials use `vrc2sbox_lit.shader`, Poiyomi materials use `vrc2sbox_poiyomi.shader`. Off: everything uses s&box's `complex.shader`. |
 | Clean output folder | Deletes `Assets/vrcworld/<world>/` and `Code/VrcConverted/<world>/` before exporting. |
+
+## Extensions
+
+Third-party world systems are detected automatically and exported as native s&box components instead of being transpiled (see `Editor/Extensions/` and `docs/SPEC.md` §9 in the repository):
+
+- **VRC Light Volumes**: 3D atlas (`lightvolumes/atlas.rgba16f`), volumes, point/spot/area light volumes, cookies/LUTs, AudioLink and TV GI drivers.
+- **AudioLink**: AudioLink, AudioLinkController and AudioReactive* scripts (settings and audio source reference); package UI/video helpers are skipped.
+- **Poiyomi**: Poiyomi Toon / Pro materials (locked or not) are mapped to `vrc2sbox_poiyomi.shader`.
+
+To add your own, subclass `ExtensionExporter`.
 
 ## Scripts
 
