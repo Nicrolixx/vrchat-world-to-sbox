@@ -606,3 +606,164 @@ Conventions: colours are written as Unity stores them (gamma) and linearised by 
 | `_AudioLinkSmoothingBass/LowMid/HighMid/Treble` | `g_vALSmoothing` | > 0 reads `ALPASS_FILTEREDAUDIOLINK` |
 
 Not converted (listed in `export_report.txt` per material): outlines, fur, grab pass, dissolve, glitter, flipbook, parallax, subsurface, backlight, environmental/depth rim, cubemap, rim 1, matcaps 1–3, decals 1–3, decal mask, vertex options/glitching/look-at, LTCGI, video effects, pathing, voronoi, truchet, anisotropic/stylized/clear-coat specular, bent normals, second normal map, global masks, RGBA masking, hue shifts, colour themes outside emission, AL colour overrides and chronotensity, UV channels other than UV0 (and panosphere/world/polar UV modes), shadow colour/strength textures, emission light-based/fluorescence/center-out (non-AL).
+
+### 9.8 Udon externs from extensions
+
+An extension adds Udon VM externs by implementing `VRC2Sbox.Udon.IUdonExternProvider` (`RegisterExterns()`), discovered through `TypeLibrary`, and calling `UdonExterns.Register(signature, arity, (vm, addrs) => …)` (read/write heap values with `vm.Get` / `vm.Set`, see `Code/Udon/UdonExterns*.cs` for examples).
+
+### 9.9 Video players (contract shared by the video extensions)
+
+s&box plays video with `Sandbox.VideoPlayer` (`Play(url)`, `Pause`, `Resume`, `Stop`, `Seek`, `Duration`, `PlaybackTime`, `Texture`, `Audio.Position/Volume/Distance/TargetMixer`, `OnLoaded/OnFinished/OnRepeated`). It only accepts **direct http(s) media URLs**; YouTube/Twitch pages need a resolver.
+
+`VRC2Sbox.Extensions.Video.VrcVideoPlayerComponent : Sandbox.Component` (one per VRCUnityVideoPlayer / VRCAVProVideoPlayer) — public API used by UIs and other extensions:
+
+| Member | Meaning |
+|---|---|
+| `string CurrentUrl` | URL requested by scripts (before resolution) |
+| `bool IsReady`, `IsPlaying`, `IsPaused`, `Loop` | state |
+| `float Time`, `Duration` | seconds |
+| `float Volume` (0..1), `bool Muted` | local audio |
+| `void LoadUrl(string)`, `PlayUrl(string)`, `Play()`, `Pause()`, `Stop()`, `Seek(float)` | control — exactly what the VRChat `BaseVRCVideoPlayer` API does, including sending video events |
+| `Sandbox.Texture Texture` | current frame (null when nothing plays) |
+| `event Action<string> OnVideoEvent` | Udon event names below, after they were sent to the scripts |
+| `static IReadOnlyList<VrcVideoPlayerComponent> All` | every player in the scene |
+
+Udon video events (sent to every `VrcUdonHost` on the player's GameObject, like VRChat): `_onVideoReady`, `_onVideoStart`, `_onVideoPlay`, `_onVideoPause`, `_onVideoEnd`, `_onVideoLoop`, `_onVideoError` (symbol `onVideoErrorVideoError`, `VRC.SDK3.Components.Video.VideoError`).
+
+URL resolution: `VRC2Sbox.Extensions.Video.VideoUrlResolver` — direct media URLs pass through; for other URLs a configurable resolver endpoint (`ResolverEndpoint`, e.g. a self-hosted yt-dlp proxy returning a direct URL or redirecting to it) is used; without one, `_onVideoError(InvalidURL)` is sent and a warning explains why.
+
+### 9.10 VRChat video players
+
+Extension for the VRChat SDK3 video components (`VRCUnityVideoPlayer`, `VRCAVProVideoPlayer`, `VRCAVProVideoScreen`, `VRCAVProVideoSpeaker`). It implements the §9.9 contract on top of `Sandbox.VideoPlayer`.
+
+**Unity side.** `Editor/Extensions/Video/VideoExporter.cs` (`Key = "video"`). It reads the SDK components through reflection only, so the SDK is not a compile dependency. Components driven by UdonSharp are never claimed. `ctype` is the VRChat full name, because the s&box shims keep the VRChat names.
+
+| Claimed class | world.json `type` | Fields |
+|---|---|---|
+| `VRC.SDK3.Video.Components.VRCUnityVideoPlayer` | `VRCUnityVideoPlayer` | Common fields: `enabled`, `url` (inspector URL), `autoPlay`, `loop`, `maxResolution`, `enableAutomaticResync`. Also `renderMode` (`"RenderTexture"` or `"MaterialOverride"`), `targetTexture` (RenderTexture asset name or null), `targetTextureSize` (`[w,h]`), `targetRenderer` (§4 ref), `targetMaterialProperty`, `targetSlots` (`[{index, shader}]`: the slots of the target renderer whose material has the property), `aspectRatio` (VideoAspectRatio name), `audioSources` (JSON array of §4 refs) |
+| `VRC.SDK3.Video.Components.AVPro.VRCAVProVideoPlayer` | `VRCAVProVideoPlayer` | Common fields + `lowLatency` |
+| `VRC.SDK3.Video.Components.AVPro.VRCAVProVideoScreen` | `VRCAVProVideoScreen` | `enabled`, `videoPlayer` (§4 ref), `renderer` (§4 ref to the renderer on the same object), `materialIndex`, `textureProperty`, `useSharedMaterial`, `shader`, `materialPath` (vmat of that slot) |
+| `VRC.SDK3.Video.Components.AVPro.VRCAVProVideoSpeaker` | `VRCAVProVideoSpeaker` | `enabled`, `videoPlayer` (§4 ref), `mode` (ChannelMode name), `modeValue` (int), `audioSource` (§4 ref to the AudioSource on the same object) |
+
+`shader` is the shader family the MaterialExporter uses for that material. It is `"poiyomi"` for `vrc2sbox_poiyomi.shader`. Otherwise it is `"lit"` (the `complex.shader` parameter names).
+
+The world section `extensions.video` lists every RenderTexture that an exported material samples, by **RenderTexture asset name**. Light Volumes TV GI uses the same name (§9.5, `renderTexture`). A warning is reported when two RenderTextures share a name.
+
+```jsonc
+{ "version": 1, "players": n, "screens": n, "speakers": n,
+  "renderTextures": [ { "name": "VideoRT", "size": [w, h], "videoTarget": true,
+      "materials": [ { "path": "vrcworld/<w>/materials/screen.vmat", "shader": "lit", "properties": ["_MainTex", "_EmissionMap"] } ] } ] }
+```
+
+The MaterialExporter is unchanged. A RenderTexture input is still exported as the white placeholder (`TextureColor`, or `TextureSelfIllumMask` with `F_SELF_ILLUM 1`), and the runtime replaces it.
+
+**s&box side.** The code is in `Code/Extensions/Video/`, namespace `VRC2Sbox.Extensions.Video`. The factories for the four types above are in `VideoFactories.cs`, and `VideoWorldExtension` reads the `"video"` section.
+
+- `VrcVideoPlayerComponent` (§9.9 API, plus `Kind`, `InitialUrl`, `AutoPlay`, `MaximumResolution`, `UseLowLatency`, `EnableAutomaticResync`, `AutomaticResyncInterval`, `ResolvedUrl`, `IsLoading`, `LastError`, `Mixer`, `AudioTap`, `AudioLinkInput`, `static Rolloff`). Each load creates a new `Sandbox.VideoPlayer`. `Present()` runs every frame.
+  - **LoadURL** sends `_onVideoReady` and holds the video paused at 0 s. It plays only if `AutoPlay` is on, and then sends `_onVideoStart`.
+  - **PlayURL** sends `_onVideoReady`, then `_onVideoStart`.
+  - **Play** sends `_onVideoPlay`. It also sends `_onVideoStart` when playback starts from the beginning: after a load, Stop or end.
+  - **Pause** sends `_onVideoPause`.
+  - **Stop** pauses and rewinds to 0. The video stays loaded (IsReady stays true) and no event is sent. Stop also cancels a load in progress.
+  - **SetTime** seeks. Before a load, the value is kept and applied on load. `GetTime` returns the seek target for 0.5 s, because the decoder may lag behind a seek.
+  - **End**: `_onVideoEnd`. With `Loop` on, `_onVideoLoop` is sent instead.
+  - **Errors** send `_onVideoError` with an int `VideoError`:
+    - `InvalidURL`: the URL is not http(s), or it is a web page and no resolver is configured.
+    - `AccessDenied`: `Http.IsAllowed` refused the host, so `VideoPlayer.Play` threw.
+    - `PlayerError`: the resolver failed, or nothing loaded before `LoadTimeout`, because `Sandbox.VideoPlayer` has no error callback.
+  - **Not emulated**: the VRChat rate limit, and the "Allow Untrusted URLs" allowlist.
+  - **Event delivery**: events go to every `VrcUdonHost` on the player's GameObject through `host.Run`. An event raised before those hosts ran `_start` (for example AutoPlay) is queued until they have started, and dropped after 15 s.
+  - **AutoPlay** also plays `InitialUrl` at start.
+  - **`VrcEvents.Params` registration**: the extension adds the video events to `VrcEvents.Params` at runtime, with `_onVideoError` mapped to `onVideoErrorVideoError`.
+- **Picture.** Without a video, every target shows `Texture.Black`, like an empty VRChat RenderTexture. The frame reaches each target in one of these ways:
+  - **Unity player, "Material Override"**: `Material.Set( "g_t…", texture )` on a copy of each slot listed in `targetSlots`, set as that renderer's override. This matches Unity's `Renderer.material`.
+  - **Unity player, "RenderTexture"**: `VrcVideoTextures.Register( targetTexture, texture )`.
+  - **AVPro**: `VrcVideoScreenComponent`. It writes to a per-renderer copy, or to the shared `.vmat` resource when `UseSharedMaterial` is on.
+  - **Parameter mapping** (`VideoMaterialKeys`). For `lit`: `_MainTex`-like properties go to `g_tColor`, and emission maps go to `g_tSelfIllumMask`. For `poiyomi`: `_MainTex` goes to `g_tColor`, and `_EmissionMap` / `_EmissionMap1` go to `g_tEmission0` / `g_tEmission1`.
+  - **Aspect ratio**: not applied. The frame is stretched over the UVs, like `Stretch`.
+- **`VrcVideoTextures`** is a public registry that maps RenderTexture names to live textures. Other extensions can use it (ProTV, §9.11).
+  - `Register( name, texture, owner )` is cheap when the texture is unchanged.
+  - `GetTexture`, `AddMaterialUse`, `AddRendererUse`, and the `OnTextureChanged` event.
+  - Registering a texture sets it on the shared materials listed in world.json, and calls `LightVolumeTVGIComponent.RegisterTexture`. It also assigns `Texture` on the TV GI components that read that name.
+- **Audio.**
+  - **Output**: the video sound plays at the enabled speaker nearest to the camera. A speaker is a `VrcVideoSpeakerComponent` (AVPro) or an entry of `audioSources` (Unity player).
+  - **Speaker settings used**: the AudioSource's `Volume` and `Mute` (scripts' volume sliders work), `SpatialBlend` (below 0.5 the sound is 2D), and `MinDistance` / `MaxDistance` (Unity logarithmic rolloff, computed by the extension).
+  - **No speaker**: the sound is 2D.
+  - **Channel modes** (MonoLeft, MonoRight…) are not applied. The stream plays as authored.
+  - **Mixer**: the sound goes to a child of `Mixer.Default` named `VRC2Sbox Video <object>`. Its `DistanceAttenuation` is 0, because the falloff is already in the volume.
+  - **Capture**: the `VideoAudioTap` processor on that mixer copies channels 0 and 1 into a ring buffer, through the public `AudioProcessor.ProcessSingleChannel` hook. The audio is not changed. The samples are post-spatialization (panned for the listener) and divided by the applied volume.
+  - **AudioLink hookup**: an `AudioLinkComponent` whose `Source` or `RightSource` is one of the player's speakers gets `ExternalInput = VideoAudioLinkInput`. `VideoAudioLinkInput` resamples 44.1 kHz to 48 kHz. Its `AutoSetMediaState` is then driven by the player: `MediaPlaying`, `MediaTime`, `MediaVolume` and `MediaLoop`.
+- **URL resolution** (`VideoUrlResolver`, `VrcVideoConfig`, `VrcVideoSettings`).
+  - **Classify** sorts URLs into `Invalid`, `Direct`, `Page` and `Unknown`. `Direct` means a media extension (`mp4`, `webm`, `m3u8`, `mkv`, `mov`, `ts`…) or a CDN or manifest pattern. `Page` means a known page host (YouTube, Twitch…).
+  - **Normalize** rewrites `rtspt://stream.vrcdn.live/live/KEY` to `https://stream.vrcdn.live/live/KEY.live.ts`.
+  - **Direct URLs** are played as-is.
+  - **Page and unknown URLs** go through `ResolverEndpoint`. In the endpoint, `{url}` becomes the escaped URL and `{height}` becomes `MaximumResolution`. Without `{url}`, `?url=<escaped>` is appended.
+  - **`Redirect` mode** (default): the player opens the endpoint URL itself.
+  - **`Text` mode**: `Http.RequestStringAsync` fetches the endpoint. The answer is a bare URL or JSON with `url`.
+  - **No resolver configured**: page URLs fail with `InvalidURL`, and unknown URLs are tried directly.
+  - **Settings precedence**: `VrcVideoConfig.Override`, then the scene's `VrcVideoSettings`, then the file `vrc2sbox/video.json` (`FileSystem.Data`, then `FileSystem.Mounted`). Example file: `{ "resolverEndpoint": "...", "resolverMode": "redirect|text", "loadTimeout": 30 }`.
+  - **Host rules** (`Http.IsAllowed`): hosts that resolve to private or loopback addresses are refused, and so are IP-literal hosts. Exceptions: the editor with `-allowlocalhttp`, and standalone builds. So a resolver on `localhost` only works there.
+- **Script shims** (`Code/VRC/SDK3.cs`).
+  - `VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer` is the full API: `LoadURL`, `PlayURL`, `Play`, `Pause`, `Stop`, `SetTime`, `GetTime`, `GetDuration`, `IsPlaying`, `IsReady`, `Loop`, `AutoPlay`, `EnableAutomaticResync`, `AutomaticResyncInterval`, `MaximumResolution`, `UseLowLatency`.
+  - `VRCUnityVideoPlayer` and `AVPro.VRCAVProVideoPlayer` derive from it.
+  - `AVPro.VRCAVProVideoScreen` exposes `VideoPlayer`, `MaterialIndex`, `TextureProperty` and `UseSharedMaterial`.
+  - `AVPro.VRCAVProVideoSpeaker` exposes `VideoPlayer` and `Mode` (`ChannelMode`).
+  - `VRC.SDK3.Components.Video.VideoError` has the values Unknown 0, InvalidURL 1, AccessDenied 2, PlayerError 3, RateLimited 4.
+  - The components implement `IUnityWrappable`, so `GetComponent<BaseVRCVideoPlayer>()` works.
+  - Players exported as `Unsupported` (older exports) become ghosts. Their first call creates a `VrcVideoPlayerComponent` on the object.
+- **Udon VM** (`VideoExternProvider`, §9.8).
+  - Every member above is registered for `VRCSDK3VideoComponentsBaseBaseVRCVideoPlayer`, `VRCSDK3VideoComponentsVRCUnityVideoPlayer` and `VRCSDK3VideoComponentsAVProVRCAVProVideoPlayer`. Examples: `__PlayURL__VRCSDKBaseVRCUrl__SystemVoid`, `__GetTime__SystemSingle`, `__SetTime__SystemSingle__SystemVoid`, `__get_IsPlaying__SystemBoolean`, `__set_Loop__SystemBoolean__SystemVoid`.
+  - The same goes for the Behaviour members `enabled`, `gameObject`, `transform` and `name`.
+  - Also registered: the screen and speaker getters (`VRCSDK3VideoComponentsAVProVRCAVProVideoScreen/Speaker`), and `VRCSDK3ComponentsVideoVideoError` `ToString`, `op_Equality`, `op_Inequality`, `Equals` and `GetHashCode`. Enums are ints in the VM.
+  - `UdonTypes` knows these 5 component types, `VideoError` and `VRCAVProVideoSpeaker+ChannelMode`.
+- **Networking**: none. As in VRChat, scripts sync players. `GetTime` and `SetTime` are exact, so time-based sync scripts work.
+
+### 9.11 ProTV, USharpVideo and the TV control panel
+
+[ProTV](https://protv.dev) (ArchiTechVR, 2.x and 3.x, ISC-based licence) and [USharpVideo](https://github.com/MerlinVR/USharpVideo) (MerlinVR, MIT) are UdonSharp packages, so they are **not claimed**: their scripts are transpiled (§8) or run by the VM and drive the VRChat players of §9.9/§9.10. No ProTV or USharpVideo code is shipped in this repository. Their uGUI/TextMeshPro UI is not rendered in s&box, so every converted TV gets a native control panel instead. Verified: USharpVideo (master), ProTV 2.x (TVManagerV2 + plugins) and ProTV 3.0.0-beta.29 (+ `dev.architech.sdk` 0.22) transpile and compile against the shim with 0 errors.
+
+**Transpiler** (`UdonSharpTranspiler`, generic):
+
+- Support scripts are also taken from `Packages/` (VPM packages): a non-UdonSharp script is transpiled when a selected script references it and all its top-level declarations are enums, static classes (`ATUtility`), or other parts of a **partial** UdonSharp class (ProTV 3 splits `TVManager` over `TVManager*.cs`; UdonSharp 1.x supports partial classes). Package scripts declaring anything in a shim or extension namespace are never taken. The generated partial is still written once, for the file Unity maps to the class.
+- `(UdonBehaviour)(Component)x` and `(UdonSharpBehaviour)(Component)x` become `(…)(global::VRC2Sbox.UdonBehaviourCast)x`: an UdonSharpBehaviour is hosted by a `VrcUdonHost` and is not itself an UdonBehaviour, so the conversion goes through the host (`__UdonBehaviour` / `UdonSharpInstance`). ProTV 2 uses it to register plugins.
+
+**Shim additions** (all additive):
+
+| Where | What |
+|---|---|
+| `Code/Unity/UiExtras.cs` | `RectTransform : Transform` — **every shim GameObject's `transform` is a `RectTransform`**, so `(RectTransform)t`, `GetComponent<RectTransform>()` and `RectTransform[]`→`Transform[]` work; layout members (`sizeDelta`, `rect`, `anchoredPosition`, `SetSizeWithCurrentAnchors`…) are stored only. Its `__UnityTypeNames` keep `UnityEngine.Transform` first (VM `GetType()` now names `UnityEngine.RectTransform`). Also `RectTransformUtility`, `TextAsset`, `ScriptableObject`, `CustomRenderTexture`, `SystemLanguage`, `UI.ColorBlock`, `JetBrains.Annotations` (`PublicAPI`, `NotNull`, `UsedImplicitly`…). |
+| `Code/VRC/SDK3Extras.cs` | `VRC.SDK3.Components.VRCUrlInputField` (ghost `InputField` with `GetUrl`/`SetUrl`), `VRCUiShape`, `VRC.SDKBase.VRC_UiShape`, `VRC2Sbox.UdonBehaviourCast`. |
+| `Code/VRC/VRCRendering.cs` | `VRCShader` (`PropertyToID`, `SetGlobalFloat/Integer/Vector/Color/Texture/Matrix` → `VrcShaderGlobals`, matrices as `<name>_Row0..3`), `VRCGraphics.Blit`, `VRCRenderTexture.GetTemporary/ReleaseTemporary`, `RenderTextureFormat`, `RenderTextureReadWrite`, `Rendering.TextureDimension`, `RenderSettings` (stored), `RendererExtensions.UpdateGIMaterials`, `DynamicGI`, `UI.GraphicRaycaster`, and **`VRC2Sbox.VrcTextureAliases`**. |
+| `Code/Unity/Rendering.cs` | `MaterialPropertyBlock` stores floats/vectors/textures (+ getters and int overloads); `Material.SetMatrix/GetMatrix`, `SetInteger(int)`, `HasTexture(int)`…; `RenderTexture.IsCreated`, `format`, `dimension`, `useMipMap`, `autoGenerateMips`, `antiAliasing`, extra constructors. |
+| `Code/Unity/Ghosts.cs` | `Selectable.image/colors/IsActive`, `Graphic.IsActive`, `ScrollRect.content/viewport/verticalScrollbar/horizontalScrollbar`, `Slider.handleRect/fillRect`, `Dropdown`/`TMP_Dropdown.captionText/itemText/template/Show/Hide`; ghost factory entries for `VRCUrlInputField`, `VRCUiShape`, `VRC_UiShape`. |
+| `Code/Unity/GameObject.cs`, `Component.cs` | `transform` creates a `RectTransform`; `GetComponentsInChildren(System.Type[, bool])`. |
+| `Code/Extensions/ProTV/ArchiTechSdkShim.cs` | `I18nTooltipAttribute` / `I18nInspectorNameAttribute` in the **global** namespace (their sources use `UnityEditor`/reflection and are not transpiled; C# lookup from `VrcConverted.<world>.ArchiTech.*` always reaches the global namespace). |
+
+**Texture aliases.** Scripts cannot blit in s&box. `VRCGraphics.Blit(src, dst, …)` records that `dst` now shows `src` (`VrcTextureAliases.Resolve(t)` = override ?? last blit source ?? `t.Native`; blit materials/shader passes are not applied). `SetOverride(dst, texture)` lets native code force what a RenderTexture shows; `OnChanged(dst, texture)` is raised on every change. `VRCShader.SetGlobalTexture` resolves aliases.
+
+**ProTV 3 picture bridge** (`TvControlSystem`, every frame at `Stage.FinishUpdate` 950): for each TVManager, while it plays or is paused, the frame of its active VPManager's player (`activeManager.videoPlayer` → `VrcVideoPlayerComponent.Texture`) overrides `customTexture` and `_internalTexture`; `_Udon_VideoTex` is set when `enableGSV`. Otherwise ProTV's own (aliased) blits show its standby / loading / error textures. Every named RenderTexture whose alias changes is forwarded to `VrcVideoTextures.Register(name, texture)` (§9.10), so the materials sampling ProTV's output texture show the video. USharpVideo and ProTV 2 render through the players' own outputs (§9.10).
+
+**Unity side** — `Editor/Extensions/ProTV/TvControlsExporter.cs` (`Key = "tvControls"`, claims nothing, names/reflection only). It observes `Claim()` calls to collect controllers (UdonSharp class `TVManager` in a `*ProTV*` namespace, `TVManagerV2`, `USharpVideoPlayer`; backing UdonBehaviour or proxy) and bare `VRCUnityVideoPlayer` / `VRCAVProVideoPlayer` outside those prefabs. Screens: renderers under the TV root (the controller object, or its parent when the controller holds no renderer) that sample a RenderTexture, use a shader whose name contains `video`/`protv`/`screen`, or carry `VRCAVProVideoScreen` / `VideoScreenHandler`; plus every scene renderer sampling ProTV's `customTexture`. Bare players: renderers sampling `targetTexture`, `targetMaterialRenderer`, and the `VRCAVProVideoScreen`s pointing at them.
+
+```jsonc
+"extensions": { "tvControls": { "version": 1, "tvs": [
+  { "controller": objId, "kind": "ProTV3|ProTV2|USharpVideo|VideoPlayer", "screens": [objId, …] } ] } }
+```
+
+**s&box side** — `Code/Extensions/ProTV/` (namespace `VRC2Sbox.Extensions.Video.UI`):
+
+- `TvRegistry` + `TvControlsWorldExtension` (`Key = "tvControls"`): screen → controller map. Without the section (older exports) a looked-at object is a screen when a known controller or a `VrcVideoPlayerComponent` is in its own subtree (depth 2) or in the subtree (depth 4) of one of its two closest ancestors whose name looks like a screen (`screen`, `video`, `tv`, `display`, `monitor`, `player`); a raw player inside a ProTV/USharpVideo prefab resolves to that controller.
+- `TvControlSystem` (GameObjectSystem): when nothing else is interactable under the crosshair (`VrcHudState.Prompt` empty, nothing held, not seated) and a screen is within `MaxDistance` (12 m), the HUD shows "TV controls" and `use` (E) opens the panel. While open, the `PlayerController` input and the `VrcInteractor` are disabled and the mouse is free; the close button or a click outside closes it. `TvControlSystem.Enabled = false` turns the feature off.
+- `TvControlPanel.razor` (+ `.razor.scss`, `.razor.cs`) on a `ScreenPanel` (ZIndex 200) renders `TvPanelModel`: title / URL / status, URL box (Enter or "Play"), "Queue" (ProTV 3 queue plugin), seek bar with time (`m:ss / m:ss`, LIVE for streams), play/pause, stop, skip, loop, resync, lock/unlock, mute + volume, and the playlist / queue lists (click a playlist entry to play it, delete queue entries). Seek and volume drags are rate-limited (0.35 s / 0.15 s).
+- Back-ends (`TvBackend`), all through the `VrcUdonHost` (`GetProgramVariable` / `SetProgramVariable` / `Run`) so the package's own ownership, sync and authorization logic runs; methods with parameters are called on transpiled classes with `TypeLibrary` (`UdonMethods.TryInvoke`; not available for VM programs, which use the fallbacks below):
+
+| Back-end | State read | Actions |
+|---|---|---|
+| `ProTv3Backend` (`TVManager`) | `state` (TVPlayState), `currentTime`, `endTime`/`videoDuration`, `isLive`, `loading`, `errorState`, `url`, `title`, `volume`, `mute`, `loop`, `locked`; `_IsAuthorized()` / `_IsSuperAuthorized()` (fallback: unlocked or master) | `IN_MAINURL`/`IN_ALTURL`/`IN_TITLE` + `_ChangeMedia`, `_Play`, `_Pause`, `_Stop`, `_Skip`, `_ReSync`, `IN_SEEK` + `_ChangeSeekTime` (takes ownership of the TV and its `syncData` first, as ProTV requires the owner), `IN_VOLUME` + `_ChangeVolume`, `_Mute`/`_UnMute`, `_LoopStart`/`_LoopStop`, `_Lock`/`_UnLock`. Plugins whose `tv` field is this TV: `Playlist` (`mainUrls`, `titles`; `IN_INDEX` + `SwitchEntry`), `Queue` (`mainUrls`, `titles`, `addedBy`, `currentQueueLength`; `IN_MAINURL`/`IN_TITLE` + `_AddEntry`, `IN_INDEX` + `_RemoveEntry`). |
+| `ProTv2Backend` (`TVManagerV2`) | `state` (-1..2), `currentTime`, `endTime`, `isLive`, `loading`, `url`, `volume`, `mute`, `loop`, `locked`; `_CanTakeControl()` | `IN_URL`/`IN_ALT` + `_ChangeMedia`, `_Play`, `_Pause`, `_Stop`, `_Skip`, `_ReSync`, `IN_SEEK` + `_ChangeSeekTime`, `IN_VOLUME` + `_ChangeVolume`, `_Mute`/`_UnMute`, `_Lock`/`_UnLock`; `Playlist` plugin entries (`urls`, `titles`) are played through the TV. |
+| `USharpVideoBackend` (`USharpVideoPlayer`) | `_syncedURL`, `_isMasterOnly`, `_loadingVideo`, `_locallyPaused`, `_loopVideo`, `playlist`, active player (`_videoPlayerManager.unityVideoPlayer/avProPlayer`); `CanControlVideoPlayer()`, `IsPrivilegedUser(local)`, `GetVolume()`, `IsMuted()` | `PlayVideo(VRCUrl)` (VM fallback: a `VideoControlHandler`'s `urlField.SetUrl` + `OnURLInput`), `TakeOwnership` then `SetPaused`, `StopVideo`, `SeekTo(progress)`, `SetLooping`, `PlayNextVideoFromPlaylist`, `ForceSyncVideo`, `SetVolume`, `SetMuted`, `SetLocked`. |
+| `RawPlayerBackend` | `VrcVideoPlayerComponent` (§9.9) | `PlayUrl`, `Play`, `Pause`, `Stop`, `Seek`, `Volume`, `Muted`, `Loop` — local only (like a script calling the player; nothing is synced). |
+
+Locking: actions that change the media are refused by the panel (message) when the back-end says the local player cannot control the TV, and the TV's own checks still apply (master-locked ProTV / USharpVideo).
+
+**Limits.** ProTV's blit shader effects (gamma zone / aspect / 3D / brightness / custom material targets with `_VideoData` matrices) and pixel extraction are not reproduced; skybox swapping (`RenderSettings.skybox`) is stored only; the in-world uGUI controls of the packages stay invisible (the panel replaces them); ProTV 2 has no loop toggle and its queue plugin is not listed; USharpVideo's AVPro-mode screen copy (`VideoScreenHandler` reading the AVPro material) relies on the players' outputs (§9.10); methods with parameters and authorization queries need the transpiled UdonSharp path (VM programs fall back to the rules above).

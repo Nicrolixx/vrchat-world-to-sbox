@@ -1,0 +1,106 @@
+@using Sandbox;
+@using Sandbox.UI;
+@inherits PanelComponent
+@namespace VRC2Sbox.Extensions.Video.UI
+
+@* TV control panel (SPEC §9.11): opened by TvControlSystem when the player looks at a TV screen and presses "use".
+   All state and actions live in TvPanelModel; this file only renders it. *@
+
+<root>
+	@if ( Model != null )
+	{
+		var tv = Model.Tv;
+		<div class="backdrop" onclick=@Model.Close></div>
+		<div class="window">
+			<div class="header">
+				<i class="logo">live_tv</i>
+				<div class="title">@Model.Header</div>
+				<div class="kind">@tv.Kind</div>
+				@if ( tv.SupportsLock )
+				{
+					<div class="btn icon @(tv.Locked ? "on" : "")" onclick=@Model.ToggleLock tooltip="@(tv.Locked ? "Unlock the TV" : "Lock the TV (authorized players only)")"><i>@(tv.Locked ? "lock" : "lock_open")</i></div>
+				}
+				<div class="btn icon close" onclick=@Model.Close tooltip="Close"><i>close</i></div>
+			</div>
+
+			<div class="now">@Model.NowPlaying</div>
+			@if ( !string.IsNullOrEmpty( Model.StatusText ) )
+			{
+				<div class="status">@Model.StatusText</div>
+			}
+
+			<div class="row url-row">
+				<TextEntry class="url" Value=@Model.UrlText OnTextEdited=@( ( string v ) => Model.UrlText = v ) onsubmit=@Model.Submit Placeholder="Paste a video URL (https://…) and press Enter" />
+				<div class="btn primary @(Model.CanControl ? "" : "disabled")" onclick=@Model.Submit><i>play_circle</i>Play</div>
+				@if ( Model.HasQueue )
+				{
+					<div class="btn" onclick=@Model.AddToQueue><i>queue</i>Queue</div>
+				}
+			</div>
+
+			<div class="row seek-row @(tv.CanSeek && Model.CanControl ? "" : "disabled")">
+				<div class="time">@Model.TimeText</div>
+				<SliderControl class="seek" Min=@(0f) Max=@Model.SeekMax Value=@Model.SeekValue OnValueChanged=@Model.OnSeekSlider ShowTextEntry=@false ShowValueTooltip=@false />
+			</div>
+
+			<div class="row controls">
+				<div class="btn icon big" onclick=@Model.TogglePlay tooltip="Play / pause"><i>@Model.PlayIcon</i></div>
+				<div class="btn icon" onclick=@Model.Stop tooltip="Stop"><i>stop</i></div>
+				@if ( tv.SupportsSkip )
+				{
+					<div class="btn icon" onclick=@Model.Skip tooltip="Skip"><i>skip_next</i></div>
+				}
+				@if ( tv.SupportsLoop )
+				{
+					<div class="btn icon @(tv.Loop ? "on" : "")" onclick=@Model.ToggleLoop tooltip="Loop"><i>repeat</i></div>
+				}
+				@if ( tv.SupportsResync )
+				{
+					<div class="btn icon" onclick=@Model.Resync tooltip="Resync with the owner"><i>sync</i></div>
+				}
+				<div class="spacer"></div>
+				<div class="btn icon" onclick=@Model.ToggleMute tooltip="Mute"><i>@Model.MuteIcon</i></div>
+				<SliderControl class="volume" Min=@(0f) Max=@(1f) Value=@Model.VolumeValue OnValueChanged=@Model.OnVolumeSlider ShowTextEntry=@false ShowValueTooltip=@false />
+			</div>
+
+			@if ( Model.HasPlaylist || Model.HasQueue )
+			{
+				<div class="row tabs">
+					@if ( Model.HasPlaylist )
+					{
+						<div class="tab @(Model.Tab == 1 ? "active" : "")" onclick=@Model.ShowPlaylist><i>playlist_play</i>Playlist (@tv.Playlist.Count)</div>
+					}
+					@if ( Model.HasQueue )
+					{
+						<div class="tab @(Model.Tab == 2 ? "active" : "")" onclick=@Model.ShowQueue><i>queue_music</i>Queue (@tv.Queue.Count)</div>
+					}
+				</div>
+				@if ( Model.Tab != 0 )
+				{
+					<div class="list">
+						@foreach ( var e in Model.Entries )
+						{
+							<div class="entry @(e.Current ? "current" : "")" onclick=@( () => Model.PlayEntry( e ) )>
+								<div class="index">@(e.Index + 1)</div>
+								<div class="label">@e.Title</div>
+								@if ( !string.IsNullOrEmpty( e.AddedBy ) )
+								{
+									<div class="by">@e.AddedBy</div>
+								}
+								@if ( Model.Tab == 2 )
+								{
+									<div class="btn icon small" onclick=@( () => Model.RemoveEntry( e ) )><i>delete</i></div>
+								}
+							</div>
+						}
+					</div>
+				}
+			}
+		</div>
+	}
+</root>
+
+@code
+{
+	protected override int BuildHash() => Model?.Hash ?? 0;
+}

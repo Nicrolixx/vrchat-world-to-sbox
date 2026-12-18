@@ -214,6 +214,14 @@ public static class UdonTypes
 		Add<global::AudioLink.AudioLinkController>( "AudioLink.AudioLinkController" );
 		Add<VRC.SDK3.Components.VRCObjectSync>( "VRC.SDK3.Components.VRCObjectSync" );
 		Add<VRC.SDK3.Components.VRCStation>( "VRC.SDK3.Components.VRCStation" );
+		// Video players (SPEC §9.10, Code/Extensions/Video)
+		Add<VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer>( "VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer" );
+		Add<VRC.SDK3.Video.Components.VRCUnityVideoPlayer>( "VRC.SDK3.Video.Components.VRCUnityVideoPlayer" );
+		Add<VRC.SDK3.Video.Components.AVPro.VRCAVProVideoPlayer>( "VRC.SDK3.Video.Components.AVPro.VRCAVProVideoPlayer" );
+		Add<VRC.SDK3.Video.Components.AVPro.VRCAVProVideoScreen>( "VRC.SDK3.Video.Components.AVPro.VRCAVProVideoScreen" );
+		Add<VRC.SDK3.Video.Components.AVPro.VRCAVProVideoSpeaker>( "VRC.SDK3.Video.Components.AVPro.VRCAVProVideoSpeaker" );
+		AddEnum( "VRC.SDK3.Components.Video.VideoError" );
+		AddEnum( "VRC.SDK3.Video.Components.AVPro.VRCAVProVideoSpeaker+ChannelMode" );
 
 		// Enums (stored as int): only the name matters
 		foreach ( var e in new[] {

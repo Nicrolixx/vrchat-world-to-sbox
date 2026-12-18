@@ -130,6 +130,20 @@ namespace UnityEngine
 		public void SetTexture( int id, Texture value ) => SetTexture( Shader.IdToName( id ), value );
 		public Texture GetTexture( int id ) => GetTexture( Shader.IdToName( id ) );
 		public bool HasProperty( int id ) => HasProperty( Shader.IdToName( id ) );
+		// Extra overloads used by ProTV (SPEC §9.11): stored, not rendered.
+		readonly Dictionary<string, Matrix4x4> m_Matrices = new();
+		public void SetInteger( int id, int value ) => SetInt( id, value );
+		public int GetInteger( int id ) => GetInt( id );
+		public bool HasTexture( int id ) => HasTexture( Shader.IdToName( id ) );
+		public bool HasFloat( int id ) => HasFloat( Shader.IdToName( id ) );
+		public bool HasVector( string n ) => m_Vectors.ContainsKey( n );
+		public bool HasVector( int id ) => HasVector( Shader.IdToName( id ) );
+		public void SetMatrix( string n, Matrix4x4 value ) => m_Matrices[n] = value;
+		public void SetMatrix( int id, Matrix4x4 value ) => SetMatrix( Shader.IdToName( id ), value );
+		public Matrix4x4 GetMatrix( string n ) => m_Matrices.TryGetValue( n, out var m ) ? m : Matrix4x4.identity;
+		public Matrix4x4 GetMatrix( int id ) => GetMatrix( Shader.IdToName( id ) );
+		public void SetTextureOffset( int id, Vector2 value ) => SetTextureOffset( Shader.IdToName( id ), value );
+		public void SetTextureScale( int id, Vector2 value ) => SetTextureScale( Shader.IdToName( id ), value );
 
 		public void EnableKeyword( string keyword ) => m_Keywords.Add( keyword );
 		public void DisableKeyword( string keyword ) => m_Keywords.Remove( keyword );
@@ -163,11 +177,32 @@ namespace UnityEngine
 		public void SetColor( string n, Color c ) => m_Colors[n] = c;
 		public void SetColor( int id, Color c ) => m_Colors[Shader.IdToName( id )] = c;
 		public Color GetColor( string n ) => m_Colors.TryGetValue( n, out var c ) ? c : Color.white;
-		public void SetFloat( string n, float v ) { }
-		public void SetFloat( int id, float v ) { }
-		public void SetVector( string n, Vector4 v ) { }
-		public void SetTexture( string n, Texture t ) { }
-		public void Clear() => m_Colors.Clear();
+		public void SetFloat( string n, float v ) => m_Floats[n] = v;
+		public void SetFloat( int id, float v ) => SetFloat( Shader.IdToName( id ), v );
+		public void SetVector( string n, Vector4 v ) => m_Vectors[n] = v;
+		public void SetTexture( string n, Texture t ) => m_Textures[n] = t;
+		// Stored values (read back by scripts such as ProTV's VPManager; SPEC §9.11). Rendering still uses colours only.
+		readonly Dictionary<string, float> m_Floats = new();
+		readonly Dictionary<string, Vector4> m_Vectors = new();
+		readonly Dictionary<string, Texture> m_Textures = new();
+		public void SetInt( string n, int v ) => SetFloat( n, v );
+		public void SetInt( int id, int v ) => SetFloat( id, v );
+		public void SetInteger( string n, int v ) => SetFloat( n, v );
+		public void SetInteger( int id, int v ) => SetFloat( id, v );
+		public void SetVector( int id, Vector4 v ) => SetVector( Shader.IdToName( id ), v );
+		public void SetTexture( int id, Texture t ) => SetTexture( Shader.IdToName( id ), t );
+		public float GetFloat( string n ) => m_Floats.TryGetValue( n, out var f ) ? f : 0f;
+		public float GetFloat( int id ) => GetFloat( Shader.IdToName( id ) );
+		public int GetInt( string n ) => (int)GetFloat( n );
+		public int GetInt( int id ) => (int)GetFloat( id );
+		public Vector4 GetVector( string n ) => m_Vectors.TryGetValue( n, out var v ) ? v : Vector4.zero;
+		public Vector4 GetVector( int id ) => GetVector( Shader.IdToName( id ) );
+		public Texture GetTexture( string n ) => m_Textures.TryGetValue( n, out var t ) ? t : null;
+		public Texture GetTexture( int id ) => GetTexture( Shader.IdToName( id ) );
+		public Color GetColor( int id ) => GetColor( Shader.IdToName( id ) );
+		public bool HasTexture( string n ) => m_Textures.ContainsKey( n );
+		public bool HasTexture( int id ) => HasTexture( Shader.IdToName( id ) );
+		public void Clear() { m_Colors.Clear(); m_Floats.Clear(); m_Vectors.Clear(); m_Textures.Clear(); }
 		public bool isEmpty => m_Colors.Count == 0;
 		internal bool TryMainColor( out Color c )
 		{
@@ -270,9 +305,23 @@ namespace UnityEngine
 		public RenderTexture( int width, int height, int depth ) { m_W = width; m_H = height; }
 		public override int width { get => m_W; set { } }
 		public override int height { get => m_H; set { } }
-		public bool Create() => true;
-		public void Release() { }
+		public bool Create() { m_Created = true; return true; }
+		public void Release() { m_Created = false; }
 		public static RenderTexture active { get; set; }
+		// Descriptor values used by ProTV / USharpVideo (SPEC §9.11): stored only.
+		bool m_Created;
+		public bool IsCreated() => m_Created;
+		public RenderTexture( int width, int height, int depth, RenderTextureFormat format ) : this( width, height, depth ) { this.format = format; }
+		public RenderTexture( int width, int height, int depth, RenderTextureFormat format, RenderTextureReadWrite readWrite ) : this( width, height, depth ) { this.format = format; }
+		public RenderTextureFormat format { get; set; }
+		public UnityEngine.Rendering.TextureDimension dimension { get; set; } = UnityEngine.Rendering.TextureDimension.Tex2D;
+		public bool useMipMap { get; set; }
+		public bool autoGenerateMips { get; set; } = true;
+		public int depth { get; set; }
+		public int antiAliasing { get; set; } = 1;
+		public bool enableRandomWrite { get; set; }
+		public void GenerateMips() { }
+		public void DiscardContents() { }
 	}
 
 	public class Sprite : Object

@@ -34,6 +34,12 @@ public sealed class UdonExtern
 ///
 /// Counting: see <see cref="DocumentedCount"/> (value measured by <see cref="RegisteredCount"/>).
 /// </summary>
+/// <summary>Implemented by extensions to add Udon externs (SPEC §9.8). Call <see cref="UdonExterns.Register"/>.</summary>
+public interface IUdonExternProvider
+{
+	void RegisterExterns();
+}
+
 public static partial class UdonExterns
 {
 	// Common Udon type names
@@ -86,7 +92,23 @@ public static partial class UdonExterns
 		RegisterUnityMath();
 		RegisterUnityObjects();
 		RegisterVrc();
+		RegisterExtensionProviders();
 		_registered = _table.Count;
+	}
+
+	/// <summary>Public registration for extensions (SPEC §9.8): same as the internal registration.</summary>
+	public static void Register( string signature, int arity, Action<UdonVm, uint[]> fn ) => Reg( signature, arity, fn );
+
+	// Extensions add externs by implementing IUdonExternProvider (discovered through TypeLibrary).
+	static void RegisterExtensionProviders()
+	{
+		// s&box API: verify — TypeLibrary.GetTypes<T>() / TypeDescription.Create<T>()
+		foreach ( var td in Sandbox.TypeLibrary.GetTypes<IUdonExternProvider>() )
+		{
+			if ( td.IsAbstract || td.IsInterface ) continue;
+			try { td.Create<IUdonExternProvider>()?.RegisterExterns(); }
+			catch ( Exception e ) { Log.Warning( $"[Udon] extern provider {td.Name}: {e.Message}" ); }
+		}
 	}
 
 	public static void WarnOnce( string key, string message )

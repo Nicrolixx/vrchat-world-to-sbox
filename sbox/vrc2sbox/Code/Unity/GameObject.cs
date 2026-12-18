@@ -63,7 +63,7 @@ namespace UnityEngine
 		}
 
 		public GameObject gameObject => this;
-		public Transform transform => m_Transform ??= new Transform( this );
+		public Transform transform => m_Transform ??= new RectTransform( this ); // RectTransform: see UiExtras.cs
 
 		public bool activeSelf => __IsAlive && Native.Enabled;
 		public bool activeInHierarchy => __IsAlive && Native.Active;
@@ -188,6 +188,8 @@ namespace UnityEngine
 				foreach ( var c in go.__AllComponents() ) if ( c is T t ) r.Add( t );
 			return r.ToArray();
 		}
+		public Component[] GetComponentsInChildren( System.Type type ) => GetComponentsInChildren( new TypeRef( SboxApi.TypeName( type ) ), false );
+		public Component[] GetComponentsInChildren( System.Type type, bool includeInactive ) => GetComponentsInChildren( new TypeRef( SboxApi.TypeName( type ) ), includeInactive );
 		public Component[] GetComponentsInChildren( TypeRef type, bool includeInactive )
 		{
 			var r = new List<Component>();

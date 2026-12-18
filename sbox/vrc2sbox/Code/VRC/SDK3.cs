@@ -105,6 +105,12 @@ namespace VRC.SDK3.Components
 	public class VRCSceneDescriptor : VRC_SceneDescriptor { }
 }
 
+// ===================================================================================== video players (SPEC §9.9, §9.10)
+// Shims of the VRChat SDK3 video components. They delegate to VRC2Sbox.Extensions.Video.VrcVideoPlayerComponent /
+// VrcVideoScreenComponent / VrcVideoSpeakerComponent (IUnityWrappable), so GetComponent<BaseVRCVideoPlayer>() works.
+// When a world was exported without the video extension the players are "Unsupported" ghosts: the first call then
+// creates a VrcVideoPlayerComponent on the owner object.
+
 namespace VRC.SDK3.Components.Video
 {
 	public enum VideoError { Unknown = 0, InvalidURL = 1, AccessDenied = 2, PlayerError = 3, RateLimited = 4 }
@@ -115,45 +121,143 @@ namespace VRC.SDK3.Video.Components.Base
 	using UnityEngine;
 	using VRC.SDKBase;
 	using VRC2Sbox;
+	using VRC2Sbox.Extensions.Video;
 
-	/// <summary>Video player: not supported (ghost). Calls are accepted, OnVideoError(PlayerError) is sent.</summary>
-	public abstract class BaseVRCVideoPlayer : GhostBehaviour
+	/// <summary>VRChat BaseVRCVideoPlayer: wrapper of <see cref="VrcVideoPlayerComponent"/>.</summary>
+	public abstract class BaseVRCVideoPlayer : MonoBehaviour, IGhostComponent
 	{
-		bool m_Playing;
-		float m_Time;
-		public bool Loop { get; set; }
-		public bool EnableAutomaticResync { get; set; } = true;
-		public bool IsPlaying => m_Playing;
-		public bool IsReady => false;
-		public bool AutoPlay { get; set; }
+		VrcVideoPlayerComponent m_C;
 
-		void Fail()
+		protected BaseVRCVideoPlayer() { }
+		protected BaseVRCVideoPlayer( VrcVideoPlayerComponent native ) { m_C = native; }
+
+		/// <summary>Kind of native player created in ghost mode.</summary>
+		protected abstract VrcVideoPlayerKind __Kind { get; }
+
+		// ---- ghost support (exports without the video extension)
+		public GameObject __Owner { get; set; }
+		public virtual Component __CloneGhost()
 		{
-			SboxApi.WarnOnce( "video", "VRChat video players are not supported." );
-			var go = __Owner?.Native;
-			if ( !SboxApi.Alive( go ) ) return;
-			foreach ( var h in go.Components.GetAll<VrcUdonHost>( Sandbox.FindMode.EverythingInSelf ) )
-				if ( h.Started && h.HasEvent( "_onVideoError" ) ) h.Run( "_onVideoError", VRC.SDK3.Components.Video.VideoError.PlayerError );
+			var c = (BaseVRCVideoPlayer)__ShallowCloneComponent();
+			c.m_C = null;
+			return c;
 		}
-		public void PlayURL( VRCUrl url ) => Fail();
-		public void LoadURL( VRCUrl url ) => Fail();
-		public void Play() => Fail();
-		public void Pause() => m_Playing = false;
-		public void Stop() { m_Playing = false; m_Time = 0f; }
-		public float GetTime() => m_Time;
-		public void SetTime( float value ) => m_Time = value;
-		public float GetDuration() => 0f;
+
+		public override Sandbox.Component NativeComponent => SboxApi.Alive( m_C ) ? m_C : null;
+		public override Sandbox.GameObject __NativeGameObject => SboxApi.Alive( m_C ) ? m_C.GameObject : __Owner?.Native;
+
+		/// <summary>The native player (created on the owner object for ghosts).</summary>
+		public VrcVideoPlayerComponent Native
+		{
+			get
+			{
+				if ( SboxApi.Alive( m_C ) ) return m_C;
+				var go = __Owner?.Native;
+				if ( !SboxApi.Alive( go ) ) return null;
+				m_C = SboxApi.GetComponent<VrcVideoPlayerComponent>( go );
+				if ( m_C == null )
+				{
+					m_C = go.Components.Create<VrcVideoPlayerComponent>();
+					if ( m_C != null ) m_C.Kind = __Kind;
+				}
+				return m_C;
+			}
+		}
+
+		// ---- BaseVRCVideoPlayer API
+		public virtual void LoadURL( VRCUrl url ) => Native?.LoadUrl( url?.Get() );
+		public virtual void PlayURL( VRCUrl url ) => Native?.PlayUrl( url?.Get() );
+		public virtual void Play() => Native?.Play();
+		public virtual void Pause() => Native?.Pause();
+		public virtual void Stop() => Native?.Stop();
+		public virtual void SetTime( float value ) => Native?.Seek( value );
+		public virtual float GetTime() => Native?.Time ?? 0f;
+		public virtual float GetDuration() => Native?.Duration ?? 0f;
+		public virtual bool IsPlaying => Native?.IsPlaying ?? false;
+		public virtual bool IsReady => Native?.IsReady ?? false;
+		public virtual bool Loop { get => Native?.Loop ?? false; set { var n = Native; if ( n != null ) n.Loop = value; } }
+		public virtual bool AutoPlay { get => Native?.AutoPlay ?? false; set { var n = Native; if ( n != null ) n.AutoPlay = value; } }
+		public virtual bool EnableAutomaticResync { get => Native?.EnableAutomaticResync ?? true; set { var n = Native; if ( n != null ) n.EnableAutomaticResync = value; } }
+		public virtual float AutomaticResyncInterval { get => Native?.AutomaticResyncInterval ?? 10f; set { var n = Native; if ( n != null ) n.AutomaticResyncInterval = value; } }
+		public virtual int MaximumResolution { get => Native?.MaximumResolution ?? 720; set { var n = Native; if ( n != null ) n.MaximumResolution = value; } }
+		public virtual bool UseLowLatency => Native?.UseLowLatency ?? false;
 	}
 }
 
 namespace VRC.SDK3.Video.Components
 {
-	public class VRCUnityVideoPlayer : VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer { }
+	using VRC2Sbox.Extensions.Video;
+
+	/// <summary>VRChat VRCUnityVideoPlayer (Unity VideoPlayer based).</summary>
+	public class VRCUnityVideoPlayer : VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer
+	{
+		public VRCUnityVideoPlayer() { }
+		public VRCUnityVideoPlayer( VrcVideoPlayerComponent native ) : base( native ) { }
+		protected override VrcVideoPlayerKind __Kind => VrcVideoPlayerKind.Unity;
+		static readonly string[] s_names = { "VRC.SDK3.Video.Components.VRCUnityVideoPlayer", "VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer", "UnityEngine.MonoBehaviour", "UnityEngine.Behaviour", "UnityEngine.Component", "UnityEngine.Object" };
+		public override string[] __UnityTypeNames => s_names;
+	}
 }
 
 namespace VRC.SDK3.Video.Components.AVPro
 {
-	public class VRCAVProVideoPlayer : VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer { }
+	using UnityEngine;
+	using VRC2Sbox;
+	using VRC2Sbox.Extensions.Video;
+
+	/// <summary>VRChat VRCAVProVideoPlayer (AVPro based: streams, low latency).</summary>
+	public class VRCAVProVideoPlayer : VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer
+	{
+		public VRCAVProVideoPlayer() { }
+		public VRCAVProVideoPlayer( VrcVideoPlayerComponent native ) : base( native ) { }
+		protected override VrcVideoPlayerKind __Kind => VrcVideoPlayerKind.AVPro;
+		static readonly string[] s_names = { "VRC.SDK3.Video.Components.AVPro.VRCAVProVideoPlayer", "VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer", "UnityEngine.MonoBehaviour", "UnityEngine.Behaviour", "UnityEngine.Component", "UnityEngine.Object" };
+		public override string[] __UnityTypeNames => s_names;
+	}
+
+	/// <summary>VRChat VRCAVProVideoScreen: wrapper of <see cref="VrcVideoScreenComponent"/>.</summary>
+	public class VRCAVProVideoScreen : MonoBehaviour
+	{
+		readonly VrcVideoScreenComponent m_S;
+		public VRCAVProVideoScreen( VrcVideoScreenComponent native ) { m_S = native; }
+		public override Sandbox.Component NativeComponent => m_S;
+		public VrcVideoScreenComponent Native => m_S;
+		static readonly string[] s_names = { "VRC.SDK3.Video.Components.AVPro.VRCAVProVideoScreen", "UnityEngine.MonoBehaviour", "UnityEngine.Behaviour", "UnityEngine.Component", "UnityEngine.Object" };
+		public override string[] __UnityTypeNames => s_names;
+
+		bool Ok => SboxApi.Alive( m_S );
+		public VRCAVProVideoPlayer VideoPlayer => Ok && SboxApi.Alive( m_S.Player ) ? Component.WrapNative( m_S.Player ) as VRCAVProVideoPlayer : null;
+		public int MaterialIndex { get => Ok ? m_S.MaterialIndex : 0; set { if ( Ok ) m_S.MaterialIndex = value; } }
+		public string TextureProperty { get => Ok ? m_S.TextureProperty : "_MainTex"; set { if ( Ok ) m_S.TextureProperty = value; } }
+		public bool UseSharedMaterial { get => Ok && m_S.UseSharedMaterial; set { if ( Ok ) m_S.UseSharedMaterial = value; } }
+	}
+
+	/// <summary>VRChat VRCAVProVideoSpeaker: wrapper of <see cref="VrcVideoSpeakerComponent"/>.</summary>
+	public class VRCAVProVideoSpeaker : MonoBehaviour
+	{
+		// VRChat SDK: verify — ChannelMode member order (the exporter also writes the name, which the runtime uses).
+		public enum ChannelMode { MonoLeft = 0, MonoRight = 1, StereoMix = 2, Three = 3, Four = 4, Five = 5, Six = 6, Seven = 7, Eight = 8 }
+
+		readonly VrcVideoSpeakerComponent m_S;
+		public VRCAVProVideoSpeaker( VrcVideoSpeakerComponent native ) { m_S = native; }
+		public override Sandbox.Component NativeComponent => m_S;
+		public VrcVideoSpeakerComponent Native => m_S;
+		static readonly string[] s_names = { "VRC.SDK3.Video.Components.AVPro.VRCAVProVideoSpeaker", "UnityEngine.MonoBehaviour", "UnityEngine.Behaviour", "UnityEngine.Component", "UnityEngine.Object" };
+		public override string[] __UnityTypeNames => s_names;
+
+		bool Ok => SboxApi.Alive( m_S );
+		public VRCAVProVideoPlayer VideoPlayer => Ok && SboxApi.Alive( m_S.Player ) ? Component.WrapNative( m_S.Player ) as VRCAVProVideoPlayer : null;
+		public ChannelMode Mode
+		{
+			get
+			{
+				if ( !Ok ) return ChannelMode.StereoMix;
+				if ( System.Enum.TryParse<ChannelMode>( m_S.Mode, true, out var m ) ) return m;
+				return m_S.ModeValue >= 0 ? (ChannelMode)m_S.ModeValue : ChannelMode.StereoMix;
+			}
+			set { if ( Ok ) { m_S.Mode = value.ToString(); m_S.ModeValue = (int)value; } }
+		}
+	}
 }
 
 namespace VRC.SDK3.StringLoading

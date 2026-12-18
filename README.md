@@ -22,6 +22,7 @@ VRC2Sbox has two halves:
 - [Script support](#script-support)
 - [Networking](#networking)
 - [Extensions: Light Volumes, AudioLink, Poiyomi](#extensions-light-volumes-audiolink-poiyomi)
+- [Video players: Unity/AVPro, ProTV, USharpVideo](#video-players-unityavpro-protv-usharpvideo)
 - [What is and isn't converted](#what-is-and-isnt-converted)
 - [Repository layout](#repository-layout)
 - [Verification status](#verification-status)
@@ -46,6 +47,7 @@ VRC2Sbox has two halves:
   - **VRC Light Volumes**: baked volumes, additive volumes, point/spot/area light volumes, AudioLink and TV-GI drivers.
   - **AudioLink**: native s&box re-implementation with the full 128×64 `_AudioTexture`, the shader API and the C# API for scripts.
   - **Poiyomi** (world materials): dedicated s&box shader with toon/realistic lighting, matcap, rim, emission, AudioLink and Light Volumes.
+  - **Video players**: VRCUnityVideoPlayer and VRCAVProVideoPlayer on s&box's `VideoPlayer`, plus **ProTV** (2.x and 3.x) and **USharpVideo**, with a native in-world TV control panel.
 - **Player**: an s&box `PlayerController` spawns at the world's spawn points, with an interact prompt, pickups and respawn below the respawn height.
 - **Export report** listing everything that couldn't be converted, per object.
 
@@ -152,7 +154,7 @@ To use it in your own scene, add a GameObject with a `VrcWorldBootstrapper` comp
 
 | Input (s&box action) | Default | Effect |
 |---|---|---|
-| `use` | E | Interact (`Interact()`), pick up or drop a pickup |
+| `use` | E | Interact (`Interact()`), pick up or drop a pickup; on a TV screen, open/close the TV control panel |
 | `attack1` | Left mouse | Use the held pickup (`OnPickupUseDown/Up`) |
 | `drop` | — | Drop the held pickup |
 | Movement | WASD / Space / Shift | s&box `PlayerController` |
@@ -184,7 +186,7 @@ Both paths go through the same `IVrcProgram` interface, so they can call each ot
 
 ### Supported events
 
-`Start`, `Update`, `LateUpdate`, `FixedUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, `Interact`, `OnPickup`, `OnDrop`, `OnPickupUseDown/Up`, `OnPlayerJoined/Left`, `OnPlayerTriggerEnter/Exit/Stay`, `OnPlayerCollisionEnter/Exit`, `OnTriggerEnter/Exit/Stay`, `OnCollisionEnter/Exit`, `OnDeserialization`, `OnPreSerialization`, `OnPostSerialization`, `OnOwnershipTransferred`, `OnPlayerRespawn`, `OnStationEntered/Exited`, plus custom events, delayed events (`SendCustomEventDelayedSeconds/Frames`) and network events.
+`Start`, `Update`, `LateUpdate`, `FixedUpdate`, `OnEnable`, `OnDisable`, `OnDestroy`, `Interact`, `OnPickup`, `OnDrop`, `OnPickupUseDown/Up`, `OnPlayerJoined/Left`, `OnPlayerTriggerEnter/Exit/Stay`, `OnPlayerCollisionEnter/Exit`, `OnTriggerEnter/Exit/Stay`, `OnCollisionEnter/Exit`, `OnDeserialization`, `OnPreSerialization`, `OnPostSerialization`, `OnOwnershipTransferred`, `OnPlayerRespawn`, `OnStationEntered/Exited`, `OnVideoReady/Start/Play/Pause/End/Loop/Error`, plus custom events, delayed events (`SendCustomEventDelayedSeconds/Frames`) and network events.
 
 ## Networking
 
@@ -214,13 +216,42 @@ Popular VRChat world systems are handled by **extensions** ([docs/SPEC.md §9](d
 - The texture is uploaded each frame as the global `_AudioTexture`. `audiolink.hlsl` keeps the whole `AudioLink.cginc` API with the same names, so `AudioLinkData(ALPASS_AUDIOLINK + uint2(0, 0))` works as-is.
 - Scripts: the `AudioLink.AudioLink` and `AudioLink.AudioLinkController` shims expose the same members (`audioSource`, `audioData` readback, `SetMediaPlaying`…). C# code can also use `VRC2Sbox.Extensions.AudioLink.AudioLinkRuntime` (SPEC §9.4).
 - `AudioReactiveLight`, `AudioReactiveObject` and `AudioReactiveSurface` are native. The controller has no UI: its slider values are applied at start.
-- **Limit:** s&box doesn't expose the mixed audio output of a sound, so AudioLink analyses the **clip** of its `AudioSource`, kept in sync with the playback position. Video-player audio stays silent unless something feeds `IAudioLinkInput`.
+- **Audio input:** for a regular `AudioSource`, s&box doesn't expose the mixed output of a sound, so AudioLink analyses the **clip**, kept in sync with the playback position. When AudioLink listens to a **video player speaker**, the video's audio is captured from its dedicated mixer and fed to AudioLink directly (see [Video players](#video-players-unityavpro-protv-usharpvideo)).
 
 ### Poiyomi ([Poiyomi](https://github.com/poiyomi/PoiyomiToonShader)) for world materials
 
 - Poiyomi Toon / Pro materials, locked or not, are exported to `vrc2sbox_poiyomi.shader`.
 - **Supported:** blend modes (opaque, cutout, alpha blend, additive), cull mode, main texture with tiling, offset and panning, colour/saturation/brightness, alpha mask, normal and detail normal maps, Mochie metallic/smoothness maps, AO, realistic or toon lighting (ramp, smooth border, wrapped, flat, shadow strength/colour, min/max brightness), Light Volumes (including Poiyomi's LV speculars), matcap 0, rim light, emission 0 and 1 (map, mask, scroll, blink, theme colours) with AudioLink on emission, matcap and rim, and decal 0 (best effort).
 - **Not supported** (listed per material in `export_report.txt`): outlines, fur, grab pass, dissolve, glitter, parallax, subsurface scattering, matcaps 1–3, rim 1, decals 1–3, hue shift, global masks, LTCGI, UV channels other than UV0. Vertex colours aren't exported yet (OBJ has no colour stream).
+
+## Video players: Unity/AVPro, ProTV, USharpVideo
+
+### VRCUnityVideoPlayer and VRCAVProVideoPlayer
+
+- Both run on s&box's `Sandbox.VideoPlayer` through `VrcVideoPlayerComponent` ([SPEC §9.9–9.10](docs/SPEC.md)).
+- **Scripts:** the VRChat API is complete (`LoadURL`, `PlayURL`, `Play`, `Pause`, `Stop`, `SetTime`, `GetTime`, `GetDuration`, `IsPlaying`, `IsReady`, `Loop`…) for transpiled UdonSharp and for the Udon VM (99 externs). Every video event (`OnVideoReady/Start/Play/Pause/End/Loop/Error`) is sent to all the scripts on the player's object, as in VRChat.
+- **Picture:** material overrides on renderers, AVPro screens (`VRCAVProVideoScreen`) and RenderTexture targets. Materials that use the RenderTexture get the live video, and so does Light Volumes TV GI.
+- **Audio:** the sound plays at the nearest enabled speaker (AudioSource / `VRCAVProVideoSpeaker`), with its volume and distances, on a dedicated mixer. That mixer is captured, so **AudioLink reacts to videos**.
+
+### Links: what can be played
+
+s&box's video player only accepts **direct http(s) media URLs** (mp4, webm, m3u8/HLS, …). It has no yt-dlp like VRChat.
+
+| URL | Result |
+|---|---|
+| Direct media files and streams, known CDNs | play as-is |
+| `rtspt://stream.vrcdn.live/live/KEY` | rewritten to VRCDN's HTTPS `.live.ts` stream |
+| YouTube, Twitch and other web pages | need a **resolver**: set `ResolverEndpoint` on a `VrcVideoSettings` component, or in `vrc2sbox/video.json`, to a service you host (for example a small yt-dlp proxy) that returns or redirects to the direct media URL. Without one, scripts receive `OnVideoError(InvalidURL)`. |
+
+A resolver on `localhost` only works in the s&box editor launched with `-allowlocalhttp`, or in standalone builds.
+
+### ProTV and USharpVideo
+
+- ProTV (**2.x and 3.x**) and USharpVideo are UdonSharp packages: the transpiler converts the copy in your Unity project, including ProTV 3's multi-file `TVManager` and its SDK helpers. No ProTV code ships in this repository.
+- Their own controls are uGUI, which isn't rendered in s&box, so every converted TV gets a **native control panel**: look at a screen and press **E**.
+- **Panel controls:** URL box (Enter or Play), Queue (ProTV 3 queue plugin), seek bar with time or LIVE, play/pause, stop, skip, loop, resync, lock/unlock, mute, volume, playlist and queue.
+- The panel drives ProTV through its own `IN_*` variables and `_Events` (and USharpVideo through its public methods), so the TV's sync, ownership and master/authorized-user locks behave as in VRChat. A bare video player gets a local-only fallback.
+- **Limits:** ProTV's blit shader effects (gamma, aspect, 3D modes, custom materials) aren't reproduced. Skybox swapping is stored but not applied. ProTV 2 has no loop toggle in the panel.
 
 ## What is and isn't converted
 
@@ -230,7 +261,8 @@ Popular VRChat world systems are handled by **extensions** ([docs/SPEC.md §9](d
 | VRC Light Volumes, AudioLink | AudioLink: clip-based analysis only | LTCGI, other custom lighting systems |
 | Meshes, sub-meshes, skinned meshes (baked pose) | Terrain: first texture layer only | Particle systems |
 | Colliders, Rigidbody | Fog: exponential approximated as linear | UI (Canvas, uGUI, TextMeshPro: stub objects only, no rendering) |
-| Lights (real-time) | Skybox: best effort | Mirrors, video players, portals, avatar pedestals |
+| Lights (real-time) | Skybox: best effort | Mirrors, portals, avatar pedestals |
+| Video players (Unity, AVPro), ProTV, USharpVideo | YouTube/Twitch links need a resolver; ProTV blit effects | Packages' own uGUI controls (replaced by the native panel) |
 | Audio sources | Material changes from scripts: main colour only | Lightmaps, light/reflection probes, post-processing |
 | Udon / UdonSharp scripts | | `VRC.SDK3.Data` (`DataList`, `DataDictionary`) |
 | Pickups, ObjectSync, stations, spawns | | Custom shader effects |
@@ -255,9 +287,9 @@ sbox/vrc2sbox/                                 s&box project
   Code/Core/          VrcUdonHost, network hub & bootstrap, player, interactor, HUD, pickups, stations, sync codec
   Code/Udon/          Udon VM, program parser, value decoder, extern tables
   Code/Loader/        VrcWorldLoader, VrcWorldBootstrapper
-  Code/Extensions/    LightVolumes/, AudioLink/ (native implementations, SPEC §9)
+  Code/Extensions/    LightVolumes/, AudioLink/, Video/, ProTV/ (native implementations and TV panel, SPEC §9)
   Assets/shaders/vrc2sbox/  vrc2sbox_lit.shader, vrc2sbox_poiyomi.shader, lightvolumes.hlsl, audiolink.hlsl, vrc2sbox_common.hlsl
-unity/.../Editor/Extensions/                   LightVolumes/, AudioLink/, Poiyomi/ exporters
+unity/.../Editor/Extensions/                   LightVolumes/, AudioLink/, Poiyomi/, Video/, ProTV/ exporters
 ```
 
 ## Verification status
@@ -272,6 +304,8 @@ unity/.../Editor/Extensions/                   LightVolumes/, AudioLink/, Poiyom
 | AudioLink CPU port fed with synthetic signals (sine sweep, 120 BPM kick): bands, DFT bins, VU, auto-gain, chronotensity | ✅ pass |
 | `lightvolumes.hlsl` and `vrc2sbox_lit.shader` type-checked with the Slang compiler (against mock s&box modules) | ✅ pass |
 | Poiyomi mapping run on sample materials (locked toon with every feature, plain opaque) | ✅ readable `.vmat` output |
+| Video: URL resolver and Udon video externs console test | ✅ 98/98 |
+| ProTV 2.x, ProTV 3.0 beta and USharpVideo sources transpiled and compiled against the shim | ✅ 0 errors |
 | `vrc2sbox_poiyomi.shader` and `audiolink.hlsl` compiled by s&box | ⏳ not done yet |
 | Running in the real Unity editor with the VRChat SDK | ⏳ not done yet |
 | Running in the real s&box engine | ⏳ not done yet |
@@ -294,7 +328,10 @@ APIs whose exact names couldn't be confirmed are isolated so they're easy to fix
 | World too dark | Lightmaps aren't converted: add an s&box environment light or tick **Baked lights**. If the world uses **Light Volumes**, its indirect light comes from the volumes instead. |
 | World too bright with Light Volumes | Baked lights are counted twice (volumes + real-time copies): untick **Baked lights**, or set `IncludeBakedLights = false` on the `VrcWorldLoader`. |
 | Shader compile error in `vrc2sbox_*.shader` / `*.hlsl` | Search for `s&box API: verify` in the file. As a fallback, untick **Use VRC2Sbox shaders** to export with s&box's `complex.shader`. |
-| AudioLink doesn't react | It analyses the clip of the AudioSource it was linked to in Unity. Check that the source has a clip and is playing; video players aren't supported. |
+| AudioLink doesn't react | With a regular AudioSource it analyses the clip: check that the source has a clip and is playing. With a video player it listens to the video speaker's mixer. |
+| Video shows `OnVideoError(InvalidURL)` | The link isn't a direct media URL (YouTube, Twitch…): configure `ResolverEndpoint` (see [Links](#links-what-can-be-played)). |
+| `AccessDenied` on a video | s&box refused the host (`Http.IsAllowed`): local/private addresses need `-allowlocalhttp`. |
+| Can't click in the TV panel | Close it with E or Escape and reopen it while looking at the screen; report the issue (Razor input APIs are among the unverified ones). |
 
 ### Recovering a lost project
 

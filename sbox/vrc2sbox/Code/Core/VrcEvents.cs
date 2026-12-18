@@ -77,6 +77,14 @@ namespace VRC2Sbox
 			{ OnPlayerRespawn, new[] { "onPlayerRespawnPlayer" } },
 			{ OnStationEntered, new[] { "onStationEnteredPlayer" } },
 			{ OnStationExited, new[] { "onStationExitedPlayer" } },
+			// Video players (SPEC §9.9)
+			{ "_onVideoReady", System.Array.Empty<string>() },
+			{ "_onVideoStart", System.Array.Empty<string>() },
+			{ "_onVideoPlay", System.Array.Empty<string>() },
+			{ "_onVideoPause", System.Array.Empty<string>() },
+			{ "_onVideoEnd", System.Array.Empty<string>() },
+			{ "_onVideoLoop", System.Array.Empty<string>() },
+			{ "_onVideoError", new[] { "onVideoErrorVideoError" } },
 		};
 
 		static readonly HashSet<string> s_builtinMethods = new()
@@ -90,6 +98,7 @@ namespace VRC2Sbox
 			"OnCollisionEnter", "OnCollisionExit", "OnCollisionStay",
 			"OnDeserialization", "OnPreSerialization", "OnPostSerialization",
 			"OnOwnershipTransferred", "OnPlayerRespawn", "OnStationEntered", "OnStationExited",
+			"OnVideoReady", "OnVideoStart", "OnVideoPlay", "OnVideoPause", "OnVideoEnd", "OnVideoLoop", "OnVideoError",
 		};
 
 		/// <summary>Udon name of an UdonSharp method: "_" + lowercase first letter for built-in events, raw name for custom events.</summary>

@@ -68,6 +68,9 @@ namespace UnityEngine
 				case "VRC.SDK3.Video.Components.VRCUnityVideoPlayer": return new VRC.SDK3.Video.Components.VRCUnityVideoPlayer();
 				case "VRC.SDK3.Video.Components.AVPro.VRCAVProVideoPlayer": return new VRC.SDK3.Video.Components.AVPro.VRCAVProVideoPlayer();
 				case "VRC.SDK3.Video.Components.Base.BaseVRCVideoPlayer": return new VRC.SDK3.Video.Components.VRCUnityVideoPlayer();
+				case "VRC.SDK3.Components.VRCUrlInputField": return new VRC.SDK3.Components.VRCUrlInputField();
+				case "VRC.SDK3.Components.VRCUiShape": return new VRC.SDK3.Components.VRCUiShape();
+				case "VRC.SDKBase.VRC_UiShape": return new VRC.SDKBase.VRC_UiShape();
 			}
 			return null;
 		}
@@ -100,6 +103,9 @@ namespace UnityEngine
 				case "VRCMirrorReflection": return new VRC.SDK3.Components.VRCMirrorReflection();
 				case "VRCUnityVideoPlayer": case "BaseVRCVideoPlayer": return new VRC.SDK3.Video.Components.VRCUnityVideoPlayer();
 				case "VRCAVProVideoPlayer": return new VRC.SDK3.Video.Components.AVPro.VRCAVProVideoPlayer();
+				case "VRCUrlInputField": return new VRC.SDK3.Components.VRCUrlInputField();
+				case "VRCUiShape": return new VRC.SDK3.Components.VRCUiShape();
+				case "VRC_UiShape": return new VRC.SDKBase.VRC_UiShape();
 			}
 			return null;
 		}
@@ -418,6 +424,7 @@ namespace UnityEngine.UI
 		public void SetAllDirty() { }
 		public void CrossFadeColor( Color targetColor, float duration, bool ignoreTimeScale, bool useAlpha ) => color = targetColor;
 		public void CrossFadeAlpha( float alpha, float duration, bool ignoreTimeScale ) { var c = color; c.a = alpha; color = c; }
+		public bool IsActive() => enabled && gameObject is not null && gameObject.activeInHierarchy;
 	}
 	public abstract class MaskableGraphic : Graphic
 	{
@@ -461,6 +468,9 @@ namespace UnityEngine.UI
 		public Graphic targetGraphic { get; set; }
 		public bool IsInteractable() => interactable && enabled;
 		public void Select() { }
+		public bool IsActive() => enabled && gameObject is not null && gameObject.activeInHierarchy;
+		public Image image { get => targetGraphic as Image; set => targetGraphic = value; }
+		public ColorBlock colors { get; set; } = ColorBlock.defaultColorBlock;
 	}
 	public class Button : Selectable
 	{
@@ -494,6 +504,8 @@ namespace UnityEngine.UI
 		float Clamp( float v ) { v = Mathf.Clamp( v, minValue, maxValue ); return wholeNumbers ? Mathf.Round( v ) : v; }
 		public float value { get => m_Value; set { float v = Clamp( value ); if ( v == m_Value ) return; m_Value = v; onValueChanged.Invoke( v ); } }
 		public void SetValueWithoutNotify( float input ) => m_Value = Clamp( input );
+		public RectTransform handleRect { get; set; }
+		public RectTransform fillRect { get; set; }
 		public float normalizedValue
 		{
 			get => Mathf.Approximately( minValue, maxValue ) ? 0f : Mathf.InverseLerp( minValue, maxValue, value );
@@ -514,6 +526,12 @@ namespace UnityEngine.UI
 		public float verticalNormalizedPosition { get; set; } = 1f;
 		public Vector2 velocity { get; set; }
 		public void StopMovement() { }
+		public RectTransform content { get; set; }
+		public RectTransform viewport { get; set; }
+		public Scrollbar verticalScrollbar { get; set; }
+		public Scrollbar horizontalScrollbar { get; set; }
+		public bool horizontal { get; set; } = true;
+		public bool vertical { get; set; } = true;
 	}
 	public class InputField : Selectable
 	{
@@ -550,6 +568,11 @@ namespace UnityEngine.UI
 		public void RefreshShownValue() { }
 		public void ClearOptions() => options.Clear();
 		public void AddOptions( System.Collections.Generic.List<string> opts ) { foreach ( var o in opts ) options.Add( new OptionData( o ) ); }
+		public Text captionText { get; set; }
+		public Text itemText { get; set; }
+		public RectTransform template { get; set; }
+		public void Show() { }
+		public void Hide() { }
 	}
 }
 
@@ -615,5 +638,10 @@ namespace TMPro
 		public void RefreshShownValue() { }
 		public void ClearOptions() => options.Clear();
 		public void AddOptions( System.Collections.Generic.List<string> opts ) { foreach ( var o in opts ) options.Add( new OptionData( o ) ); }
+		public TMP_Text captionText { get; set; }
+		public TMP_Text itemText { get; set; }
+		public UnityEngine.RectTransform template { get; set; }
+		public void Show() { }
+		public void Hide() { }
 	}
 }

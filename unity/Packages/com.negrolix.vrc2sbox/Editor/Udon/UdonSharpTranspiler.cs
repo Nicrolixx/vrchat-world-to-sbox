@@ -175,22 +175,21 @@ namespace VRC2Sbox.Exporter
                 {
                     text = SafeText(ms);
                 }
-                else if (path.StartsWith("Assets/", StringComparison.Ordinal))
+                else if (path.StartsWith("Assets/", StringComparison.Ordinal) || path.StartsWith("Packages/", StringComparison.Ordinal))
                 {
-                    // "enum script" candidate (UdonSharp supports user enums)
+                    // Support script candidate: enums (UdonSharp supports user enums), and — also inside VPM packages such as
+                    // ProTV (SPEC §9.11) — the other parts of partial UdonSharp classes and static helper classes.
                     text = SafeText(ms);
-                    if (text == null || text.IndexOf("enum", StringComparison.Ordinal) < 0) continue;
+                    if (text == null) continue;
+                    if (text.IndexOf("enum", StringComparison.Ordinal) < 0 && text.IndexOf("partial", StringComparison.Ordinal) < 0
+                        && text.IndexOf("static", StringComparison.Ordinal) < 0) continue;
                 }
                 else continue;
                 if (text == null) continue;
 
                 var info = new ScriptInfo { Script = ms, AssetPath = path, Text = text, IsUdonSharp = isUsb };
                 Parse(info);
-                if (!isUsb)
-                {
-                    var top = info.Decls.Where(d => d.TopLevel).ToList();
-                    if (top.Count == 0 || top.Any(d => d.Kind != "enum")) continue;
-                }
+                if (!isUsb && !IsSupportScript(info, path.StartsWith("Packages/", StringComparison.Ordinal))) continue;
                 scripts.Add(info);
                 if (isUsb) byType[cls] = info;
                 foreach (var d in info.Decls)
@@ -218,6 +217,47 @@ namespace VRC2Sbox.Exporter
             {
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Non-UdonSharp script that may be transpiled when a selected script references it: every top-level declaration
+        /// is an enum, a static class, or another part of a partial UdonSharp class (UdonSharp 1.x supports partial classes).
+        /// Scripts from Packages/ must not declare anything in a shim namespace (the shim already provides those).
+        /// </summary>
+        bool IsSupportScript(ScriptInfo s, bool fromPackage)
+        {
+            var top = s.Decls.Where(d => d.TopLevel).ToList();
+            if (top.Count == 0) return false;
+            foreach (var d in top)
+            {
+                if (fromPackage)
+                {
+                    string ns = d.Namespace ?? "";
+                    int dot = ns.IndexOf('.');
+                    string root = dot < 0 ? ns : ns.Substring(0, dot);
+                    if (ns.Length == 0 || Array.IndexOf(ExternalRoots, root) >= 0 || IsShimNamespace(ns) || IsExtensionNamespace(ns)) return false;
+                }
+                if (d.Kind == "enum") continue;
+                if (d.Kind != "class") return false;
+                var mods = ClassModifiers(s.Toks, d.Name);
+                if (mods.Contains("partial") && usbTypesByKey.ContainsKey(Key(d.Namespace, d.Name))) continue;
+                if (mods.Contains("static")) continue;
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>Modifiers written before the first "class name" declaration (public, static, partial…).</summary>
+        static HashSet<string> ClassModifiers(List<Tok> toks, string name)
+        {
+            var mods = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 1; i + 1 < toks.Count; i++)
+            {
+                if (!toks[i].Is("class") || toks[i + 1].Text.TrimStart('@') != name || toks[i - 1].Is(".")) continue;
+                for (int k = i - 1; k >= 0 && toks[k].Kind == TokKind.Ident; k--) mods.Add(toks[k].Text);
+                break;
+            }
+            return mods;
         }
 
         /// <summary>Lightweight analysis: identifiers, type declarations (with namespace), namespaces, usings.</summary>
@@ -566,6 +606,15 @@ namespace VRC2Sbox.Exporter
                 {
                     if (!(i > 0 && toks[i - 1].Is("partial")) && !(i > 0 && toks[i - 1].Is(".")))
                         edits.Add(new Edit { Start = t.Start, Length = 0, Text = "partial " });
+                    continue;
+                }
+
+                // U# idiom "(UdonBehaviour)(Component)usb" (and the reverse): in s&box an UdonSharpBehaviour is not an
+                // UdonBehaviour, so the inner cast goes through VRC2Sbox.UdonBehaviourCast (user-defined conversions).
+                if (t.Text == "Component" && i >= 3 && i + 1 < toks.Count && toks[i - 1].Is("(") && toks[i + 1].Is(")") && toks[i - 2].Is(")")
+                    && (toks[i - 3].Is("UdonBehaviour") || toks[i - 3].Is("UdonSharpBehaviour")))
+                {
+                    edits.Add(new Edit { Start = t.Start, Length = t.Length, Text = "global::VRC2Sbox.UdonBehaviourCast" });
                     continue;
                 }
 

@@ -76,6 +76,8 @@ namespace UnityEngine
 		public T[] GetComponentsInParent<T>() => GetComponentsInParent<T>( false );
 		public T[] GetComponentsInParent<T>( bool includeInactive ) { var g = gameObject; return g is null ? System.Array.Empty<T>() : g.GetComponentsInParent<T>( includeInactive ); }
 		public Component GetComponentInChildren( System.Type t ) => gameObject?.GetComponentInChildren( t );
+		public Component[] GetComponentsInChildren( System.Type t ) => gameObject?.GetComponentsInChildren( t, false ) ?? System.Array.Empty<Component>();
+		public Component[] GetComponentsInChildren( System.Type t, bool includeInactive ) => gameObject?.GetComponentsInChildren( t, includeInactive ) ?? System.Array.Empty<Component>();
 
 		public void SendMessage( string methodName ) => gameObject?.SendMessage( methodName );
 		public void SendMessage( string methodName, object value ) => gameObject?.SendMessage( methodName, value );
